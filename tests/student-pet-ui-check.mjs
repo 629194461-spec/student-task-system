@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { spawn } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
+const { chromium } = createRequire(import.meta.url)('playwright');
+const dir = await mkdtemp(join(tmpdir(), 'student-pet-test-'));
+const base = `http://127.0.0.1:${process.env.TEST_PORT || '4199'}`;
+const server = spawn(process.execPath, ['server.mjs'], {cwd:resolve(import.meta.dirname,'..'),env:{...process.env,DATA_DIR:dir,HOST:'127.0.0.1',PORT:process.env.TEST_PORT || '4199',NODE_ENV:'test'},stdio:'inherit'});
+let browser, db;
+async function api(path, body, cookie, method='POST') {
+  const response=await fetch(base+path,{headers:{'content-type':'application/json',...(cookie ? {cookie}: {})},...(body===undefined ? {} : {method,body:JSON.stringify(body)})});
+  const data=response.status===204 ? {} : await response.json();assert.ok(response.ok,`${path}: ${JSON.stringify(data)}`);return {data,cookie:response.headers.get('set-cookie')?.split(';')[0]};
+}
+async function login(username,password,role) { const {data:c}=await api('/api/auth/captcha');return api('/api/auth/login',{username,password,role,captchaId:c.id,captcha:[...c.svg.matchAll(/<text[^>]*>([^<]+)<\/text>/g)].map(m=>m[1]).join('')}); }
+try {
+  let ready=false; for(let i=0;i<100;i++){try{await fetch(base+'/student');ready=true;break;}catch{await new Promise(r=>setTimeout(r,100));}}assert.ok(ready);
+  const {cookie:admin}=await login('admin','admin@2026','parent');
+  const {data:{student}}=await api('/api/parent/students',{displayName:'小禾',username:'pet_ui',password:'Student2026A',grade:'三年级',parentIds:[]},admin);
+  const {cookie}=await login('pet_ui','Student2026A','student');
+  await api('/api/auth/change-password',{currentPassword:'Student2026A',newPassword:'Student2026B'},cookie);
+  browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',args:[]});
+  const context=await browser.newContext({viewport:{width:1024,height:768},hasTouch:true});
+  await context.addCookies([{name:cookie.split('=')[0],value:cookie.slice(cookie.indexOf('=')+1),url:base}]);
+  const page=await context.newPage(), errors=[], modelRequests=[];page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>{if(/pet-scene\.js|pet-model\.js|\.glb|\/vendor\/three\/|\.gif/.test(r.url()))modelRequests.push(r.url());});
+  await page.goto(base+'/student');await page.locator('[data-page=pet]').click();
+  await page.getByText('请家长开启萌宠',{exact:true}).waitFor();
+  assert.equal(await page.locator('[data-pet-action=adopt]').count(),0);
+  await api(`/api/parent/students/${student.id}/pet-settings`,{enabled:true,dailyMinutes:10},admin,'PUT');
+  await page.locator('[data-page=pet]').click();await page.waitForFunction(()=>{const image=document.querySelector('.pet-illustration');return image?.complete && image.naturalWidth>0;});
+  await page.screenshot({path:'/tmp/student-pet-empty.png'});
+  await page.locator('[data-pet-action=adopt]').click();
+  await page.locator('[data-pet-form=adopt]').waitFor();
+  await page.waitForFunction(()=>{const d=document.querySelector('#detail');return d.open && Math.abs(d.getBoundingClientRect().right-innerWidth)<1});
+  await page.screenshot({path:'/tmp/student-pet-adopt.png'});
+  await page.locator('#pet-name').fill('小星');await page.locator('[data-pet-form] [type=submit]').click();
+  await page.locator('.pet-profile-card').waitFor();await page.waitForFunction(()=>{const image=document.querySelector('.pet-illustration');return image?.complete && image.naturalWidth>0;});
+  assert.ok(await page.locator('[data-pet-action=feed]').isDisabled());
+  await page.screenshot({path:'/tmp/student-pet-home-1024.png'});
+  assert.ok(await page.locator('.pet-action-dock').evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight),'all interaction buttons fit iPad landscape');
+  await page.locator('[data-pet-action=rename]').click();await page.locator('#pet-name').fill('兔'.repeat(13));
+  await page.locator('[data-pet-form] [type=submit]').click();await page.getByText('请输入 1–12 个字符的名字').waitFor();
+  await page.locator('#pet-name').fill('星星兔');await page.locator('[data-pet-form] [type=submit]').click();
+  await page.locator('.pet-name-row').getByText('星星兔').waitFor();
+  assert.equal((await api('/api/student/pet',undefined,cookie)).data.pet.pet.nickname,'星星兔');
+  await page.locator('[data-pet-action=pet]').click();await page.waitForFunction(()=>document.querySelector('.pet-response').textContent.includes('经验 +1'));
+  assert.equal((await api('/api/student/pet',undefined,cookie)).data.pet.pet.daily.mood,70);
+  await page.screenshot({path:'/tmp/student-pet-interaction.png'});
+  assert.equal(await page.locator('.pet-world canvas').count(),0,'pet uses only a static stage illustration');
+  assert.equal(await page.locator('.pet-illustration').getAttribute('src'),'/assets/pets/stages/star-ring-bunny-v1/hatchling.webp');
+  assert.equal(await page.locator('.pet-model-status, .pet-sound').count(),0);
+  await page.locator('[data-pet-action=growth]').click();await page.locator('.pet-ledger li').waitFor();assert.ok(await page.locator('.pet-ledger').textContent().then(t=>t.includes('摸摸')));
+  await page.locator('#detail').getByRole('button',{name:'关闭',exact:true}).click();
+  db=new DatabaseSync(join(dir,'learning-planet.db'));
+  const petId=(await api('/api/student/pet',undefined,cookie)).data.pet.pet.id;
+  db.prepare("UPDATE pet_inventory SET quantity=3 WHERE student_pet_id=?").run(petId);
+  await page.locator('[data-page=pet]').click();await page.locator('.pet-food-count').getByText('× 3').waitFor();
+  let dropped=false;
+  await page.route('**/api/student/pet/interactions',async route=>{if(!dropped){dropped=true;await route.fetch();await route.abort('failed');}else await route.continue();});
+  await page.locator('[data-pet-action=feed]').click();await page.waitForFunction(()=>document.querySelector('.pet-food-count').textContent==='× 2' && !document.querySelector('[data-pet-action=feed]').disabled);
+  await page.locator('[data-pet-action=feed]').click();await page.waitForFunction(()=>!document.querySelector('[data-pet-action=feed]').disabled);
+  assert.equal((await api('/api/student/pet',undefined,cookie)).data.pet.pet.inventory.basicFood,2,'lost response retry consumes food only once');
+  await page.unroute('**/api/student/pet/interactions');
+  await page.locator('[data-pet-action=clean]').click();await page.waitForFunction(()=>document.querySelector('.pet-response').textContent.includes('洗干净'));
+  await page.locator('[data-pet-action=play]').click();await page.waitForFunction(()=>document.querySelector('.pet-response').textContent.includes('一起玩'));
+  for(const [level,name,artwork] of [[1,'星星小屋 · 起居角','hatchling'],[9,'星星小屋 · 起居角','hatchling'],[10,'星星小屋','companion'],[29,'星星小屋','companion'],[30,'阅读树屋','explorer'],[59,'阅读树屋','explorer'],[60,'月光花园','shining'],[89,'月光花园','shining'],[90,'月光花园 · 星空露台','guardian'],[99,'月光花园 · 星空露台','guardian'],[100,'守护者星台','guardian-max']]) {
+    const spent=Array.from({length:level-1},(_,i)=>100+20*Math.floor(i/10)).reduce((a,b)=>a+b,0);
+    db.prepare('UPDATE student_pets SET level=?,total_exp=? WHERE id=?').run(level,spent,petId);
+    await page.locator('[data-page=pet]').click();await page.waitForFunction(()=>{const image=document.querySelector('.pet-illustration');return image?.complete && image.naturalWidth>0;});
+    assert.equal(await page.locator('.pet-scene-label span').textContent(),name);
+    assert.ok(await page.locator('.pet-illustration').isVisible());
+    const expected = `/assets/pets/stages/star-ring-bunny-v1/${artwork}.webp`;
+    assert.equal(await page.locator('.pet-illustration').getAttribute('src'),expected);
+    await page.locator('[data-pet-action=rename]').click();
+    assert.equal(await page.locator('.pet-drawer-profile img').getAttribute('src'),expected);
+    await page.locator('#detail').getByRole('button',{name:'关闭',exact:true}).click();
+    await page.screenshot({path:`/tmp/student-pet-level-${level}.png`});
+    await page.locator('[data-page=home]').click();
+    await page.locator('.home-pet-portrait img').waitFor();
+    assert.equal(await page.locator('.home-pet-portrait img').getAttribute('src'),expected);
+    await page.waitForFunction(()=>{const img=document.querySelector('.home-pet-portrait img');return img?.complete && img.naturalWidth>0;});
+    if(level===100) await page.screenshot({path:'/tmp/student-pet-growth-home.png'});
+  }
+  // Crossing a stage through a real interaction must update the current view without navigating.
+  db.prepare('UPDATE student_pets SET level=9,total_exp=899 WHERE id=?').run(petId);
+  await page.locator('[data-page=pet]').click();
+  await page.locator('.pet-profile-card').waitFor();
+  assert.ok((await page.locator('.pet-illustration').getAttribute('src')).endsWith('/hatchling.webp'));
+  await page.locator('[data-pet-action=pet]').click();
+  await page.waitForFunction(()=>document.querySelector('.pet-level')?.textContent==='Lv.10');
+  assert.ok((await page.locator('.pet-illustration').getAttribute('src')).endsWith('/companion.webp'));
+  assert.equal(await page.locator('.pet-scene-label span').textContent(),'星星小屋');
+  db.prepare('UPDATE student_pets SET level=100,total_exp=18720 WHERE id=?').run(petId);
+  await page.locator('[data-page=pet]').click();
+  await page.waitForFunction(()=>document.querySelector('.pet-illustration')?.src.endsWith('/guardian-max.webp'));
+
+  for(const [width,height] of [[1024,768],[768,1024],[390,844]]) {
+    await page.setViewportSize({width,height});
+    await page.evaluate(()=>document.documentElement.classList.add('large-text'));
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`pet fits ${width}px`);
+    assert.ok(await page.locator('.pet-action').evaluateAll(els=>els.every(el=>{const r=el.getBoundingClientRect();return r.width>=44&&r.height>=44}))); 
+    await page.screenshot({path:`/tmp/student-pet-large-${width}.png`,fullPage:true});
+    await page.evaluate(()=>document.documentElement.classList.remove('large-text'));
+  }
+  await page.setViewportSize({width:1024,height:768});
+  await page.emulateMedia({reducedMotion:'reduce'});await page.waitForTimeout(3000);
+  assert.equal(await page.locator('.pet-illustration').evaluate(el=>el.getAnimations().length),0,'pet illustration has no animation');
+  await api(`/api/parent/students/${student.id}/pet-settings`,{enabled:false,dailyMinutes:10},admin,'PUT');
+  await page.locator('[data-page=pet]').click();await page.getByText('互动已暂停，请家长开启萌宠').waitFor();
+  assert.equal(await page.locator('.pet-action:disabled').count(),4);
+  await page.locator('[data-page=reading]').click();await page.locator('.reading-heading').waitFor();assert.equal(await page.locator('.pet-world canvas').count(),0);
+  const fallback=await context.newPage();
+  await fallback.addInitScript(()=>{ const original=HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext=function(type,...args){return type.startsWith('webgl') ? null : original.call(this,type,...args)}; });
+  await fallback.goto(base+'/student');await fallback.locator('[data-page=pet]').click();await fallback.locator('.pet-profile-card').waitFor();await fallback.waitForTimeout(300);
+  assert.ok(await fallback.locator('.pet-illustration').isVisible());await fallback.locator('[data-pet-action=rename]').click();await fallback.locator('[data-pet-form=rename]').waitFor();
+  await fallback.screenshot({path:'/tmp/student-pet-fallback.png'});
+  assert.deepEqual(errors,[]);assert.deepEqual(modelRequests,[],'student pet page never loads 3D modules, GLB models or animated GIFs');
+  console.log('PASS: adoption, Unicode/name validation, rename persistence, four interactions, lost-response retry, growth ledger, all stage boundaries, home/drawer artwork consistency, live level-up, all six level scenes, 390/768/1024 layouts, reduced motion, paused state, six static stage illustrations, text-only feedback, no model or animation requests, operation without WebGL and navigation cleanup. Screenshots: /tmp/student-pet-*.png');
+} finally { db?.close();await browser?.close();server.kill('SIGTERM');if(server.exitCode===null)await new Promise(r=>server.once('exit',r));await rm(dir,{recursive:true,force:true}); }

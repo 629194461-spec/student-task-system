@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
 import { connect as tlsConnect } from 'node:tls';
 import { deleteStoredUrl, localUploadPath, signStoredUrl, storageDriver, storeDataUrl, validateStorageConfiguration } from './storage.mjs';
+import { completeLegacyReading } from './reading-auto-complete.mjs';
 
 const root = resolve('.');
 const dataDir = resolve(process.env.DATA_DIR || join(root, 'data'));
@@ -517,7 +518,7 @@ function migrate() {
       creator_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       start_date TEXT NOT NULL, end_date TEXT NOT NULL DEFAULT '', start_page INTEGER NOT NULL DEFAULT 1,
       target_pages INTEGER, target_minutes INTEGER, frequency TEXT NOT NULL DEFAULT 'daily',
-      weekdays TEXT NOT NULL DEFAULT '', needs_review INTEGER NOT NULL DEFAULT 1,
+      weekdays TEXT NOT NULL DEFAULT '', needs_review INTEGER NOT NULL DEFAULT 0,
       stars INTEGER NOT NULL DEFAULT 1, feedback_type TEXT NOT NULL DEFAULT 'optional_photo_or_video',
       current_page INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','paused','awaiting_confirmation','completed','archived')),
@@ -530,7 +531,7 @@ function migrate() {
       checkin_date TEXT NOT NULL, start_page INTEGER NOT NULL, end_page INTEGER NOT NULL,
       pages_read INTEGER NOT NULL, reflection TEXT NOT NULL DEFAULT '',
       feedback_kind TEXT NOT NULL DEFAULT '', feedback_url TEXT NOT NULL DEFAULT '', feedback_name TEXT NOT NULL DEFAULT '',
-      status TEXT NOT NULL DEFAULT 'pending_review' CHECK(status IN ('pending_review','needs_more','completed')),
+      status TEXT NOT NULL DEFAULT 'completed' CHECK(status IN ('pending_review','needs_more','completed')),
       submitted_at TEXT, reviewed_at TEXT, reviewed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       parent_message TEXT NOT NULL DEFAULT '', original_end_page INTEGER, adjusted_end_page INTEGER,
       adjustment_reason TEXT NOT NULL DEFAULT '', awarded_stars INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
@@ -696,7 +697,7 @@ function migrate() {
           checkin_date TEXT NOT NULL, start_page INTEGER NOT NULL, end_page INTEGER NOT NULL,
           pages_read INTEGER NOT NULL, reflection TEXT NOT NULL DEFAULT '',
           feedback_kind TEXT NOT NULL DEFAULT '', feedback_url TEXT NOT NULL DEFAULT '', feedback_name TEXT NOT NULL DEFAULT '',
-          status TEXT NOT NULL DEFAULT 'pending_review' CHECK(status IN ('pending_review','needs_more','completed')),
+          status TEXT NOT NULL DEFAULT 'completed' CHECK(status IN ('pending_review','needs_more','completed')),
           submitted_at TEXT, reviewed_at TEXT, reviewed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
           parent_message TEXT NOT NULL DEFAULT '', original_end_page INTEGER, adjusted_end_page INTEGER,
           adjustment_reason TEXT NOT NULL DEFAULT '', awarded_stars INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
@@ -870,7 +871,7 @@ function petStageJson(stage) {
   return { code: stage.code, name: stage.name, minLevel: stage.minLevel, maxLevel: stage.maxLevel, requirement: stage.requirement, description: stage.description };
 }
 function normalizePetNickname(value) {
-  const nickname = clean(value, 12);
+  const nickname = typeof value === 'string' ? value.trim() : '';
   return nickname && Array.from(nickname).length <= 12 && !/https?:\/\//i.test(nickname) ? nickname : '';
 }
 function petSpeciesJson(species) { return species ? { code: species.code, name: species.name, personality: species.personality, personalityLine: species.personality_line, assetUrl: signStoredUrl(species.asset_url), sortOrder: Number(species.sort_order) } : null; }
@@ -907,7 +908,7 @@ function petOverview(studentId, includeLedger = false) {
   const daily = pet ? ensurePetDailyState(pet.id, date) : null;
   const ledger = includeLedger && pet ? db.prepare('SELECT id, business_date, source_type, source_id, requested_delta, delta, balance_after, reason, rule_snapshot, created_at FROM pet_exp_ledger WHERE student_pet_id = ? ORDER BY id DESC LIMIT 50').all(pet.id) : [];
   const level = pet ? Number(pet.level) : 1;
-  return { enabled: Boolean(settings.enabled), enabledAt: settings.enabled_at || null, settings: { dailyMinutes: Number(settings.daily_minutes || 10), soundEnabled: Boolean(settings.sound_enabled), reducedMotion: Boolean(settings.reduced_motion) }, stages: PET_STAGES.map(petStageJson), pet: pet ? { id: pet.id, nickname: pet.nickname, level, totalExp: Number(pet.total_exp), stage: petStageJson(petStageForLevel(level)), species: petSpeciesJson({ code: pet.species_code, name: pet.species_name, personality: pet.personality, personality_line: pet.personality_line, asset_url: pet.asset_url, sort_order: 0 }), daily: { mood: Number(daily.mood), satiety: Number(daily.satiety), cleanliness: Number(daily.cleanliness), earnedExp: Number(daily.earned_exp), foodEarned: Number(daily.food_earned), activeSeconds: Number(daily.active_seconds) }, inventory: { basicFood: Number(db.prepare("SELECT quantity FROM pet_inventory WHERE student_pet_id = ? AND item_code = 'basic_food'").get(pet.id)?.quantity || 0) } } : null, ledger: ledger.map(item => ({ id: item.id, businessDate: item.business_date, sourceType: item.source_type, sourceId: item.source_id, requestedDelta: Number(item.requested_delta), delta: Number(item.delta), balanceAfter: Number(item.balance_after), reason: item.reason, ruleSnapshot: item.rule_snapshot, createdAt: item.created_at })) };
+  return { previewEnabled: !isProduction, enabled: Boolean(settings.enabled), enabledAt: settings.enabled_at || null, settings: { dailyMinutes: Number(settings.daily_minutes || 10), soundEnabled: Boolean(settings.sound_enabled), reducedMotion: Boolean(settings.reduced_motion) }, stages: PET_STAGES.map(petStageJson), pet: pet ? { id: pet.id, nickname: pet.nickname, level, totalExp: Number(pet.total_exp), stage: petStageJson(petStageForLevel(level)), species: petSpeciesJson({ code: pet.species_code, name: pet.species_name, personality: pet.personality, personality_line: pet.personality_line, asset_url: pet.asset_url, sort_order: 0 }), daily: { mood: Number(daily.mood), satiety: Number(daily.satiety), cleanliness: Number(daily.cleanliness), earnedExp: Number(daily.earned_exp), foodEarned: Number(daily.food_earned), activeSeconds: Number(daily.active_seconds) }, inventory: { basicFood: Number(db.prepare("SELECT quantity FROM pet_inventory WHERE student_pet_id = ? AND item_code = 'basic_food'").get(pet.id)?.quantity || 0) } } : null, ledger: ledger.map(item => ({ id: item.id, businessDate: item.business_date, sourceType: item.source_type, sourceId: item.source_id, requestedDelta: Number(item.requested_delta), delta: Number(item.delta), balanceAfter: Number(item.balance_after), reason: item.reason, ruleSnapshot: item.rule_snapshot, createdAt: item.created_at })) };
 }
 function unlockPetLevels(petId, level, timestamp) {
   const insert = db.prepare('INSERT OR IGNORE INTO pet_unlocks (student_pet_id,content_type,content_code,condition_snapshot,unlocked_at) VALUES (?,?,?,?,?)');
@@ -1305,15 +1306,17 @@ migrate();
 seed();
 ensurePetSpecies();
 ensureBuiltInAdmin();
+const readingConversion = completeLegacyReading(db, { dataDir, publishPetEvent });
+if (readingConversion.backupPath) console.info(`阅读免审核已启用：完成 ${readingConversion.completedCount} 条历史打卡，备份：${readingConversion.backupPath}`);
 
-const mimeTypes = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.avif': 'image/avif', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.weba': 'audio/webm', '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.pdf': 'application/pdf', '.svg': 'image/svg+xml', '.json': 'application/json; charset=utf-8' };
+const mimeTypes = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.avif': 'image/avif', '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.weba': 'audio/webm', '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.pdf': 'application/pdf', '.svg': 'image/svg+xml', '.json': 'application/json; charset=utf-8' };
 function serveStatic(req, res, pathname) {
   const uploaded = localUploadPath(dataDir, pathname);
   if (uploaded) {
     if (storageDriver() !== 'local' || !existsSync(uploaded)) { res.writeHead(404); res.end('Not found'); return; }
     serveLocalFile(req, res, uploaded, mimeTypes[extname(uploaded)] || 'application/octet-stream'); return;
   }
-  const requested = pathname === '/' ? '/index.html' : pathname;
+  const requested = pathname === '/' ? '/index.html' : ['/student', '/student/'].includes(pathname) ? '/student/index.html' : pathname;
   const file = normalize(join(root, requested));
   if (!file.startsWith(root) || !existsSync(file)) { res.writeHead(404); res.end('Not found'); return; }
   serveLocalFile(req, res, file, mimeTypes[extname(file)] || 'application/octet-stream', requested.includes('/assets/') ? 'public, max-age=86400' : 'no-cache');
@@ -1342,7 +1345,10 @@ const server = createServer(async (req, res) => {
   const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
   res.setHeader('x-frame-options', 'DENY');
   res.setHeader('referrer-policy', 'same-origin');
-  res.setHeader('content-security-policy', "default-src 'self'; img-src 'self' data: https:; media-src 'self' data: https:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'self'; frame-ancestors 'none'");
+  // Only the standalone model preview needs blob URLs for embedded GLB textures.
+  const modelDocument = url.pathname === '/student/pet-model-preview.html';
+  const modelBlobSource = modelDocument ? ' blob:' : '';
+  res.setHeader('content-security-policy', `default-src 'self'; img-src 'self' data: https:${modelBlobSource}; media-src 'self' data: https:; style-src 'self'; script-src 'self'; connect-src 'self'${modelBlobSource}; base-uri 'self'; frame-ancestors 'none'`);
   try {
     purgeEphemeralState();
     if (!url.pathname.startsWith('/api/')) { serveStatic(req, res, url.pathname); return; }
@@ -1470,7 +1476,7 @@ const server = createServer(async (req, res) => {
       const settings = db.prepare('SELECT enabled FROM student_pet_settings WHERE student_id = ?').get(user.id);
       if (!settings?.enabled) { bad(res, 409, '请先让家长开启萌宠模块'); return; }
       if (activePetForStudent(user.id)) { bad(res, 409, '你已经领养过萌宠了'); return; }
-      const body = await readBody(req); const speciesCode = clean(body.speciesCode, 40); const nickname = clean(body.nickname, 12);
+      const body = await readBody(req); const speciesCode = clean(body.speciesCode, 40); const nickname = normalizePetNickname(body.nickname);
       const species = db.prepare("SELECT * FROM pet_species WHERE code = ? AND status = 'active'").get(speciesCode);
       if (!species) { bad(res, 400, '请选择有效的萌宠'); return; }
       if (!AVAILABLE_PET_SPECIES.has(speciesCode)) { bad(res, 409, '该萌宠暂未开放，敬请期待'); return; }
@@ -1492,6 +1498,11 @@ const server = createServer(async (req, res) => {
       if (!overview.enabled || !pet) { bad(res, 409, '请先开启并领养萌宠'); return; }
       const body = await readBody(req); const type = clean(body.type, 12); const requestId = clean(body.requestId, 100); const supported = Object.keys(PET_INTERACTION_EXP);
       if (!supported.includes(type) || !requestId) { bad(res, 400, '互动参数不正确'); return; }
+      const previous = db.prepare('SELECT * FROM pet_interactions WHERE request_id = ?').get(requestId);
+      if (previous) {
+        if (previous.student_pet_id !== pet.id || previous.type !== type) { bad(res, 409, '互动请求编号已使用，请刷新后重试'); return; }
+        json(res, 200, { alreadyDone: true, applied: true, earnedExp: previous.exp_delta, pet: petOverview(user.id, false) }); return;
+      }
       const date = businessDate(); const daily = ensurePetDailyState(pet.id, date);
       const changes = { pet: ['mood', 10], feed: ['satiety', 20], clean: ['cleanliness', 20], play: ['mood', 20] }[type];
       const stateAtLimit = Number(daily[changes[0]] || 0) >= 100;
@@ -1506,7 +1517,8 @@ const server = createServer(async (req, res) => {
       } catch (error) { db.exec('ROLLBACK'); throw error; }
       const requestedDelta = stateAtLimit ? 0 : PET_INTERACTION_EXP[type];
       publishPetEvent({ eventType: 'INTERACTION', sourceType: 'interaction', sourceId: `${date}:${type}:${interactionId}`, interactionId, studentId: user.id, petId: pet.id, businessDate: date, requestedDelta, occurredAt: timestamp, reason: `完成${type === 'pet' ? '摸摸' : type === 'feed' ? '喂食' : type === 'clean' ? '清洁' : '玩耍'}` });
-      json(res, 200, { alreadyDone: false, applied: true, earnedExp: requestedDelta, message: stateAtLimit ? '饱足已达到 100，已完成喂食但不增加经验' : '', pet: petOverview(user.id, false) }); return;
+      const earnedExp = Number(db.prepare('SELECT exp_delta FROM pet_interactions WHERE id = ?').get(interactionId)?.exp_delta || 0);
+      json(res, 200, { alreadyDone: false, applied: true, earnedExp, message: stateAtLimit ? '饱足已达到 100，已完成喂食但不增加经验' : '', pet: petOverview(user.id, false) }); return;
     }
     if (req.method === 'GET' && url.pathname === '/api/student/pet/growth') {
       const user = requireUser(req, res); if (!user || user.role !== 'student') return;
@@ -2159,7 +2171,7 @@ const server = createServer(async (req, res) => {
       const overlap = db.prepare("SELECT 1 FROM reading_plans WHERE book_id = ? AND student_id = ? AND status IN ('active','paused','awaiting_confirmation') LIMIT 1");
       if (studentIds.some(studentId => overlap.get(bookId, studentId))) { bad(res, 409, '同一学生与书籍当前已有未结束的阅读计划'); return; }
       const createdAt = now(); const insert = db.prepare(`INSERT INTO reading_plans (book_id, student_id, creator_id, start_date, end_date, start_page, target_pages, target_minutes, frequency, weekdays, needs_review, stars, feedback_type, current_page, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`);
-      db.exec('BEGIN'); let ids = []; try { ids = studentIds.map(studentId => Number(insert.run(bookId, studentId, user.id, startDate, endDate, startPage, targetPages || null, targetMinutes || null, frequency, weekdays.join(','), body.needsReview === false ? 0 : 1, stars, feedbackType, startPage - 1, createdAt, createdAt).lastInsertRowid)); db.exec('COMMIT'); } catch (error) { db.exec('ROLLBACK'); throw error; }
+      db.exec('BEGIN'); let ids = []; try { ids = studentIds.map(studentId => Number(insert.run(bookId, studentId, user.id, startDate, endDate, startPage, targetPages || null, targetMinutes || null, frequency, weekdays.join(','), 0, stars, feedbackType, startPage - 1, createdAt, createdAt).lastInsertRowid)); db.exec('COMMIT'); } catch (error) { db.exec('ROLLBACK'); throw error; }
       const marks = ids.map(() => '?').join(','); const plans = db.prepare(`${readingPlanSelectSql} WHERE reading_plans.id IN (${marks}) ORDER BY reading_plans.id`).all(...ids).map(readingPlanJson);
       json(res, 201, { plans }); return;
     }
@@ -2171,7 +2183,7 @@ const server = createServer(async (req, res) => {
       const targetPages = Object.hasOwn(body, 'targetPages') ? Number(body.targetPages || 0) : plan.target_pages; const targetMinutes = Object.hasOwn(body, 'targetMinutes') ? Number(body.targetMinutes || 0) : plan.target_minutes;
       const frequency = clean(body.frequency, 12) || plan.frequency; const weekdays = [...new Set((Array.isArray(body.weekdays) ? body.weekdays : String(plan.weekdays || '').split(',')).map(Number).filter(day => Number.isInteger(day) && day >= 1 && day <= 7))].sort((a, b) => a - b);
       const stars = Object.hasOwn(body, 'stars') ? Number(body.stars) : Number(plan.stars); const feedbackType = clean(body.feedbackType, 32) || plan.feedback_type;
-      const needsReview = Object.hasOwn(body, 'needsReview') ? (body.needsReview === false ? 0 : 1) : Number(plan.needs_review);
+      const needsReview = 0;
       const validDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value) && dateRange(value, value).length === 1;
       const dateBounds = db.prepare('SELECT MIN(checkin_date) AS first_date, MAX(checkin_date) AS last_date FROM reading_checkins WHERE plan_id = ?').get(id);
       if (!validDate(startDate) || (endDate && (!validDate(endDate) || endDate < startDate)) || (Number(targetPages || 0) < 1 && Number(targetMinutes || 0) < 1) || !['daily', 'weekly'].includes(frequency) || (frequency === 'weekly' && !weekdays.length) || !Number.isSafeInteger(stars) || stars < 0 || !['none', 'photo', 'video', 'photo_or_video', 'optional_photo_or_video'].includes(feedbackType)) { bad(res, 400, '请完整填写有效的计划信息'); return; }
@@ -2219,11 +2231,11 @@ const server = createServer(async (req, res) => {
       const readingDays = Number(db.prepare('SELECT COUNT(DISTINCT checkin_date) AS total FROM reading_checkins WHERE student_id = ?').get(user.id).total || 0);
       const activeBookCount = Number(db.prepare("SELECT COUNT(DISTINCT book_id) AS total FROM reading_plans WHERE student_id = ? AND status = 'active'").get(user.id).total || 0);
       const awardedStars = Number(db.prepare('SELECT COALESCE(SUM(stars), 0) AS total FROM rewards WHERE student_id = ? AND reading_checkin_id IS NOT NULL').get(user.id).total || 0);
-      const completedBooks = db.prepare(`SELECT reading_books.id, reading_books.title, reading_books.cover_url, COUNT(*) AS completed_count, MAX(reading_plans.completed_at) AS completed_at
+      const completedBooks = db.prepare(`SELECT reading_books.id, reading_books.title, reading_books.author, reading_books.total_pages, reading_books.cover_url, COUNT(*) AS completed_count, MAX(reading_plans.completed_at) AS completed_at
         FROM reading_plans JOIN reading_books ON reading_books.id = reading_plans.book_id
         WHERE reading_plans.student_id = ? AND reading_plans.status = 'completed'
-        GROUP BY reading_books.id, reading_books.title, reading_books.cover_url
-        ORDER BY completed_at DESC, reading_books.id DESC`).all(user.id).map(book => ({ id: book.id, title: book.title, coverUrl: signStoredUrl(book.cover_url || ''), completedCount: Number(book.completed_count), completedAt: book.completed_at }));
+        GROUP BY reading_books.id, reading_books.title, reading_books.author, reading_books.total_pages, reading_books.cover_url
+        ORDER BY completed_at DESC, reading_books.id DESC`).all(user.id).map(book => ({ id: book.id, title: book.title, author: book.author, totalPages: Number(book.total_pages), coverUrl: signStoredUrl(book.cover_url || ''), completedCount: Number(book.completed_count), completedAt: book.completed_at }));
       const checkinDates = [...new Set(monthChecks.map(check => check.checkin_date))];
       json(res, 200, { month, calendar, today: currentDate, selectedDate: queryDate, cards, checkinDates, summary: { readingDays, activeBookCount, awardedStars, growth: rewardBreakdown(awardedStars), completedBookCount: completedBooks.length, completedBookTimes: completedBooks.reduce((total, book) => total + book.completedCount, 0) }, achievements: { completedBooks } }); return;
     }
@@ -2246,15 +2258,15 @@ const server = createServer(async (req, res) => {
       if (!feedback || (feedbackRequired && !feedback.url)) { bad(res, 400, feedback ? '请按阅读计划要求上传反馈' : '反馈文件仅支持图片或视频，且不超过 4 MB'); return; }
       if (plan.feedback_type === 'photo' && feedback.kind && feedback.kind !== 'image') { bad(res, 400, '该计划仅支持图片反馈'); return; }
       if (plan.feedback_type === 'video' && feedback.kind && feedback.kind !== 'video') { bad(res, 400, '该计划仅支持视频反馈'); return; }
-      const submittedAt = now(); const status = plan.needs_review ? 'pending_review' : 'completed';
+      const submittedAt = now(); const status = 'completed';
       const submissionPet = activePetForStudent(user.id); const petId = existing?.submitted_active_pet_id || submissionPet?.id || null;
       db.exec('BEGIN'); let id; try {
-        if (existing) { db.prepare('UPDATE reading_checkins SET start_page=?, end_page=?, pages_read=?, reflection=?, feedback_kind=?, feedback_url=?, feedback_name=?, status=?, submitted_at=?, parent_message=\'\', awarded_stars=?, submitted_active_pet_id=COALESCE(submitted_active_pet_id, ?), pet_business_date=COALESCE(pet_business_date, ?), updated_at=? WHERE id=?').run(startPage, endPage, endPage - startPage + 1, reflection, feedback.kind, feedback.url, clean(body.feedbackName, 120), status, submittedAt, plan.needs_review ? null : plan.stars, petId, checkinDate, submittedAt, existing.id); id = existing.id; }
-        else { id = Number(db.prepare('INSERT INTO reading_checkins (plan_id, student_id, checkin_date, start_page, end_page, pages_read, reflection, feedback_kind, feedback_url, feedback_name, status, submitted_at, awarded_stars, submitted_active_pet_id, pet_business_date, created_at, updated_at, checkin_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(planId, user.id, checkinDate, startPage, endPage, endPage - startPage + 1, reflection, feedback.kind, feedback.url, clean(body.feedbackName, 120), status, submittedAt, plan.needs_review ? null : plan.stars, petId, checkinDate, submittedAt, submittedAt, dailyChecks.length + 1).lastInsertRowid); }
-        if (!plan.needs_review) { db.prepare('UPDATE reading_plans SET current_page = MAX(current_page, ?), status = CASE WHEN MAX(current_page, ?) >= ? THEN \'awaiting_confirmation\' ELSE status END, updated_at=? WHERE id=?').run(endPage, endPage, plan.total_pages, submittedAt, planId); if (plan.stars > 0) db.prepare('INSERT INTO rewards (student_id, task_id, reading_checkin_id, stars, message, created_at) VALUES (?, NULL, ?, ?, ?, ?)').run(user.id, id, plan.stars, `阅读打卡：${plan.book_title}`, submittedAt); }
+        if (existing) { db.prepare('UPDATE reading_checkins SET start_page=?, end_page=?, pages_read=?, reflection=?, feedback_kind=?, feedback_url=?, feedback_name=?, status=?, submitted_at=?, parent_message=\'\', awarded_stars=?, submitted_active_pet_id=COALESCE(submitted_active_pet_id, ?), pet_business_date=COALESCE(pet_business_date, ?), updated_at=? WHERE id=?').run(startPage, endPage, endPage - startPage + 1, reflection, feedback.kind, feedback.url, clean(body.feedbackName, 120), status, submittedAt, plan.stars, petId, checkinDate, submittedAt, existing.id); id = existing.id; }
+        else { id = Number(db.prepare('INSERT INTO reading_checkins (plan_id, student_id, checkin_date, start_page, end_page, pages_read, reflection, feedback_kind, feedback_url, feedback_name, status, submitted_at, awarded_stars, submitted_active_pet_id, pet_business_date, created_at, updated_at, checkin_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(planId, user.id, checkinDate, startPage, endPage, endPage - startPage + 1, reflection, feedback.kind, feedback.url, clean(body.feedbackName, 120), status, submittedAt, plan.stars, petId, checkinDate, submittedAt, submittedAt, dailyChecks.length + 1).lastInsertRowid); }
+        { db.prepare('UPDATE reading_plans SET current_page = MAX(current_page, ?), status = CASE WHEN MAX(current_page, ?) >= ? THEN \'awaiting_confirmation\' ELSE status END, updated_at=? WHERE id=?').run(endPage, endPage, plan.total_pages, submittedAt, planId); if (plan.stars > 0) db.prepare('INSERT INTO rewards (student_id, task_id, reading_checkin_id, stars, message, created_at) VALUES (?, NULL, ?, ?, ?, ?)').run(user.id, id, plan.stars, `阅读打卡：${plan.book_title}`, submittedAt); }
         db.exec('COMMIT');
       } catch (error) { db.exec('ROLLBACK'); if (feedback.uploadedUrl) await deleteStoredUrl(feedback.uploadedUrl, { dataDir }).catch(() => {}); throw error; }
-      if (!plan.needs_review) publishPetEvent({ eventType: 'READING_COMPLETED', sourceType: 'reading_complete', sourceId: String(id), studentId: user.id, petId, businessDate: checkinDate, requestedDelta: 5, occurredAt: submittedAt, reason: `完成阅读打卡：${plan.book_title}` });
+      publishPetEvent({ eventType: 'READING_COMPLETED', sourceType: 'reading_complete', sourceId: String(id), studentId: user.id, petId, businessDate: checkinDate, requestedDelta: 5, occurredAt: submittedAt, reason: `完成阅读打卡：${plan.book_title}` });
       const checkin = db.prepare(`${readingCheckinSelectSql} WHERE reading_checkins.id = ?`).get(id); json(res, 201, { checkin: readingCheckinJson(checkin, true) }); return;
     }
     if (req.method === 'GET' && url.pathname === '/api/parent/reading/checkins') {

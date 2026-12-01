@@ -1,0 +1,9 @@
+{
+  "source": "/Users/juniorhu/WorkBuddy/2026-12-01-14-20-23/bunny_model.glb",
+  "sha256": "4ff95be99183298adbac82d7d1983dfdf1d48d833f6c3bd5523e7204680c1754",
+  "bytes": 43800188,
+  "triangles": 500008,
+  "animations": 0,
+  "skins": 0,
+  "note": "用户提供的原始 GLB，原样复制；未进行减面、材质修改或重新建模。"
+}

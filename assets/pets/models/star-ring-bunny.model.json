@@ -1,0 +1,36 @@
+{
+  "file": "star-ring-bunny.glb",
+  "source": "assets/pets/concepts/star-ring-bunny-concept.png",
+  "bytes": 1692852,
+  "meshes": 83,
+  "skinnedMeshes": 4,
+  "triangles": 71560,
+  "joints": 32,
+  "animations": [
+    {
+      "name": "idle",
+      "duration": 4
+    },
+    {
+      "name": "pet",
+      "duration": 3.4
+    },
+    {
+      "name": "feed",
+      "duration": 4.2
+    },
+    {
+      "name": "clean",
+      "duration": 4
+    },
+    {
+      "name": "play",
+      "duration": 3.8
+    }
+  ],
+  "bounds": [
+    3.2289745946121795,
+    4.178999588433484,
+    1.5657142485698075
+  ]
+}

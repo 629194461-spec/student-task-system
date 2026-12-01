@@ -42,6 +42,11 @@ test('student pet growth loop supports adoption, repeatable interactions, and ta
   assert.equal(adopted.body.pet.pet.nickname, '小星');
   assert.equal(adopted.body.pet.pet.stage.name, '幼崽期');
   assert.equal(adopted.body.pet.stages.length, 5);
+  const unicodeName = '🐰'.repeat(12);
+  const unicodeRename = await request('/api/student/pet', { cookie: studentLogin.cookie, method: 'PATCH', body: JSON.stringify({ nickname: unicodeName }) });
+  assert.equal(unicodeRename.body.pet.pet.nickname, unicodeName, 'names count Unicode characters without truncating');
+  const tooLong = await request('/api/student/pet', { cookie: studentLogin.cookie, method: 'PATCH', body: JSON.stringify({ nickname: '兔'.repeat(13) }) });
+  assert.equal(tooLong.response.status, 400);
 
   const studentRenamed = await request('/api/student/pet', { cookie: studentLogin.cookie, method: 'PATCH', body: JSON.stringify({ nickname: '小月亮' }) });
   assert.equal(studentRenamed.response.status, 200);
@@ -57,6 +62,13 @@ test('student pet growth loop supports adoption, repeatable interactions, and ta
   assert.equal(firstInteraction.response.status, 200);
   assert.equal(firstInteraction.body.alreadyDone, false);
   assert.equal(firstInteraction.body.pet.pet.totalExp, 1);
+  const replay = await request('/api/student/pet/interactions', { cookie: studentLogin.cookie, method: 'POST', body: JSON.stringify({ type: 'pet', requestId: `pet-${suffix}` }) });
+  assert.equal(replay.response.status, 200);
+  assert.equal(replay.body.alreadyDone, true);
+  assert.equal(replay.body.pet.pet.totalExp, 1);
+  assert.equal(replay.body.pet.pet.daily.mood, firstInteraction.body.pet.pet.daily.mood);
+  const wrongTypeReplay = await request('/api/student/pet/interactions', { cookie: studentLogin.cookie, method: 'POST', body: JSON.stringify({ type: 'clean', requestId: `pet-${suffix}` }) });
+  assert.equal(wrongTypeReplay.response.status, 409);
   const duplicateInteraction = await request('/api/student/pet/interactions', { cookie: studentLogin.cookie, method: 'POST', body: JSON.stringify({ type: 'pet', requestId: `pet-duplicate-${suffix}` }) });
   assert.equal(duplicateInteraction.response.status, 200);
   assert.equal(duplicateInteraction.body.alreadyDone, false);
@@ -83,4 +95,13 @@ test('student pet growth loop supports adoption, repeatable interactions, and ta
   const growth = await request('/api/student/pet/growth', { cookie: studentLogin.cookie });
   assert.equal(growth.body.pet.pet.totalExp, 29, '重复互动经验加上任务完成经验和当天完成度里程碑经验');
   assert.ok(growth.body.pet.ledger.some(item => item.sourceType === 'task_complete'));
+  const foodBefore = growth.body.pet.pet.inventory.basicFood;
+  const feed = await request('/api/student/pet/interactions', { cookie: studentLogin.cookie, method: 'POST', body: JSON.stringify({ type: 'feed', requestId: `feed-${suffix}` }) });
+  assert.equal(feed.response.status, 200);
+  assert.equal(feed.body.pet.pet.inventory.basicFood, foodBefore - 1);
+  assert.equal(feed.body.earnedExp, feed.body.pet.pet.totalExp - growth.body.pet.pet.totalExp, 'reports capped experience actually awarded');
+  const feedReplay = await request('/api/student/pet/interactions', { cookie: studentLogin.cookie, method: 'POST', body: JSON.stringify({ type: 'feed', requestId: `feed-${suffix}` }) });
+  assert.equal(feedReplay.response.status, 200);
+  assert.equal(feedReplay.body.alreadyDone, true);
+  assert.equal(feedReplay.body.pet.pet.inventory.basicFood, foodBefore - 1, 'retry never consumes food twice');
 });

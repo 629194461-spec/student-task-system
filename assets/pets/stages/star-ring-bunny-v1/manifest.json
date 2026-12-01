@@ -1,0 +1,61 @@
+{
+  "reference": "output/pets/bunny-growth-v1/bunny-growth-design.png",
+  "generator": "built-in imagegen",
+  "prompts": "output/pets/bunny-growth-v1/sprites/prompts.json",
+  "assets": [
+    {
+      "name": "hatchling",
+      "source": "exec-c99bfd64-ce72-4c14-a6ec-3b884516a804.png",
+      "width": 768,
+      "height": 768,
+      "bytes": 96332,
+      "sha256": "fbd3252dc5cf11e51a4103a6da9d855fbf6bd49de89f78a3252784208639651e",
+      "transparent": true
+    },
+    {
+      "name": "companion",
+      "source": "exec-5ed88944-9dca-4f4f-a7d0-ae6ef224ffd5.png",
+      "width": 768,
+      "height": 768,
+      "bytes": 90374,
+      "sha256": "c26fc95c4478733e46867f92d5bfb112b238c5aa728a71808a76f60862d80ce0",
+      "transparent": true
+    },
+    {
+      "name": "explorer",
+      "source": "exec-59e0e271-45ff-49ce-a939-66c8b9a93f10.png",
+      "width": 768,
+      "height": 768,
+      "bytes": 98566,
+      "sha256": "606713b802b463186667a8a0e16af56cdbb7d82db28cc87f879545ac886015d9",
+      "transparent": true
+    },
+    {
+      "name": "shining",
+      "source": "exec-de380fa5-71fd-4e4e-b7bc-9ad14dcaa99b.png",
+      "width": 768,
+      "height": 768,
+      "bytes": 117216,
+      "sha256": "b6c19e2cde54f953c5a0287678987a011349650efb7221568bd34acb9d0a116e",
+      "transparent": true
+    },
+    {
+      "name": "guardian",
+      "source": "exec-eb68494d-1f36-454e-a4d6-07cf74791023.png",
+      "width": 768,
+      "height": 768,
+      "bytes": 117394,
+      "sha256": "1b9e8c8b8de5ce5aaaa5582e127eb6db0960676beac12b2f0c1f75c8d0d2dbd6",
+      "transparent": true
+    },
+    {
+      "name": "guardian-max",
+      "source": "exec-29cc0dae-d7ed-4bf0-8467-b67f1c390341.png",
+      "width": 768,
+      "height": 768,
+      "bytes": 117418,
+      "sha256": "cab36f62c6dffd6b5bce1bee5edcee110436fefdacc511f1ea8c437450cac821",
+      "transparent": true
+    }
+  ]
+}

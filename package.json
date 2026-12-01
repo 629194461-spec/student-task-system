@@ -13,6 +13,7 @@
     "node": ">=24.0.0"
   },
   "dependencies": {
-    "lucide": "1.42.0"
+    "lucide": "1.42.0",
+    "three": "0.187.0"
   }
 }

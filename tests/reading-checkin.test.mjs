@@ -102,6 +102,7 @@ test('reading dashboard tracks monthly check-ins and enforces each book daily li
   const updatedPlan = await request(`/api/parent/reading/plans/${firstPlan.body.plans[0].id}`, { cookie: admin, method: 'PATCH', body: JSON.stringify({ startDate: today, endDate: '', targetPages: 3, targetMinutes: 0, frequency: 'daily', weekdays: [], stars: 3, feedbackType: 'none', needsReview: true }) });
   assert.equal(updatedPlan.response.status, 200);
   assert.equal(updatedPlan.body.plan.targetPages, 3);
+  assert.equal(updatedPlan.body.plan.needsReview, false, 'legacy clients cannot enable reading review');
   const studentLogin = await login(`reading_student_${suffix}`, 'Student2026A', 'student');
   assert.equal(studentLogin.response.status, 200);
   const month = today.slice(0, 7);
@@ -115,13 +116,17 @@ test('reading dashboard tracks monthly check-ins and enforces each book daily li
   const updated = await request(`/api/student/reading?month=${month}`, { cookie: studentLogin.cookie });
   assert.ok(updated.body.checkinDates.includes(today));
   const firstCard = updated.body.cards.find(card => card.plan.id === firstPlan.body.plans[0].id);
-  assert.equal(firstCard.dailyLimit.hasPending, true);
+  assert.equal(submitted.body.checkin.status, 'completed');
+  assert.equal(submitted.body.checkin.awardedStars, 3);
+  assert.equal(firstCard.plan.currentPage, 2);
+  assert.equal(firstCard.dailyLimit.hasPending, false);
   assert.equal(firstCard.dailyLimit.remaining, 2);
-  const blocked = await request('/api/student/reading/checkins', { cookie: studentLogin.cookie, method: 'POST', body: JSON.stringify({ planId: firstPlan.body.plans[0].id, checkinDate: today, endPage: 4 }) });
-  assert.equal(blocked.response.status, 409);
-  assert.match(blocked.body.error, /待审核/);
+  const nextCheckin = await request('/api/student/reading/checkins', { cookie: studentLogin.cookie, method: 'POST', body: JSON.stringify({ planId: firstPlan.body.plans[0].id, checkinDate: today, endPage: 4 }) });
+  assert.equal(nextCheckin.response.status, 201);
+  assert.equal(nextCheckin.body.checkin.startPage, 3);
+  assert.equal(nextCheckin.body.checkin.status, 'completed');
   const otherBookCheckin = await request('/api/student/reading/checkins', { cookie: studentLogin.cookie, method: 'POST', body: JSON.stringify({ planId: secondPlan.body.plans[0].id, checkinDate: today, endPage: 2 }) });
-  assert.equal(otherBookCheckin.response.status, 201, 'pending review for one book does not block another book');
+  assert.equal(otherBookCheckin.response.status, 201);
   for (const endPage of [2, 4, 6]) {
     const result = await request('/api/student/reading/checkins', { cookie: studentLogin.cookie, method: 'POST', body: JSON.stringify({ planId: thirdPlan.body.plans[0].id, checkinDate: today, endPage }) });
     assert.equal(result.response.status, 201);
