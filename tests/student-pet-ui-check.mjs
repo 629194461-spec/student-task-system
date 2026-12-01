@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const dir = await mkdtemp(join(tmpdir(), 'student-pet-test-'));
 const base = `http://127.0.0.1:${process.env.TEST_PORT || '4199'}`;
-const server = spawn(process.execPath, ['server.mjs'], {cwd:resolve(import.meta.dirname,'..'),env:{...process.env,DATA_DIR:dir,HOST:'127.0.0.1',PORT:process.env.TEST_PORT || '4199',NODE_ENV:'test'},stdio:'inherit'});
+let server = spawn(process.execPath, ['server.mjs'], {cwd:resolve(import.meta.dirname,'..'),env:{...process.env,DATA_DIR:dir,HOST:'127.0.0.1',PORT:process.env.TEST_PORT || '4199',NODE_ENV:'test'},stdio:'inherit'});
 let browser, db;
 async function api(path, body, cookie, method='POST') {
   const response=await fetch(base+path,{headers:{'content-type':'application/json',...(cookie ? {cookie}: {})},...(body===undefined ? {} : {method,body:JSON.stringify(body)})});
@@ -28,6 +28,13 @@ try {
   await page.goto(base+'/student');await page.locator('[data-page=pet]').click();
   await page.getByText('请家长开启萌宠',{exact:true}).waitFor();
   assert.equal(await page.locator('[data-pet-action=adopt]').count(),0);
+  assert.equal((await api('/api/student/pet',undefined,cookie)).data.pet.previewEnabled,true);
+  await page.locator('#pet-preview-level').selectOption('100');
+  assert.equal(await page.locator('#content .pet-level').textContent(),'Lv.100');
+  assert.equal(await page.locator('.pet-action:disabled').count(),4);
+  assert.equal((await api('/api/student/pet',undefined,cookie)).data.pet.pet,null,'preview before adoption creates no pet');
+  await page.locator('#pet-preview-level').selectOption('');
+  await page.getByText('请家长开启萌宠',{exact:true}).waitFor();
   await api(`/api/parent/students/${student.id}/pet-settings`,{enabled:true,dailyMinutes:10},admin,'PUT');
   await page.locator('[data-page=pet]').click();await page.waitForFunction(()=>{const image=document.querySelector('.pet-illustration');return image?.complete && image.naturalWidth>0;});
   await page.screenshot({path:'/tmp/student-pet-empty.png'});
@@ -38,6 +45,22 @@ try {
   await page.locator('#pet-name').fill('小星');await page.locator('[data-pet-form] [type=submit]').click();
   await page.locator('.pet-profile-card').waitFor();await page.waitForFunction(()=>{const image=document.querySelector('.pet-illustration');return image?.complete && image.naturalWidth>0;});
   assert.ok(await page.locator('[data-pet-action=feed]').isDisabled());
+  const beforePreview=(await api('/api/student/pet',undefined,cookie)).data.pet.pet;
+  const previewWrites=[];const trackPreview=r=>{if(r.method()!=='GET' && r.url().includes('/api/'))previewWrites.push(r.url());};page.on('request',trackPreview);
+  for(const [level,artwork] of [[1,'hatchling'],[10,'companion'],[30,'explorer'],[60,'shining'],[90,'guardian'],[100,'guardian-max']]) {
+    await page.locator('#pet-preview-level').selectOption(String(level));
+    assert.equal(await page.locator('#content .pet-level').textContent(),'Lv.'+level);
+    assert.ok((await page.locator('.pet-illustration').getAttribute('src')).endsWith('/'+artwork+'.webp'));
+    assert.equal(await page.locator('.pet-action:disabled').count(),4);
+    assert.ok(await page.locator('[data-pet-action=rename]').isDisabled());
+  }
+  await page.screenshot({path:'/tmp/student-pet-test-preview.png'});
+  await page.locator('#pet-preview-level').selectOption('');
+  page.off('request',trackPreview);assert.deepEqual(previewWrites,[],'preview never sends a mutation');
+  assert.deepEqual((await api('/api/student/pet',undefined,cookie)).data.pet.pet,beforePreview,'real pet data is unchanged by preview');
+  assert.equal(await page.locator('#content .pet-level').textContent(),'Lv.1');
+  assert.ok(!(await page.locator('[data-pet-action=pet]').isDisabled()));
+
   await page.screenshot({path:'/tmp/student-pet-home-1024.png'});
   assert.ok(await page.locator('.pet-action-dock').evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight),'all interaction buttons fit iPad landscape');
   await page.locator('[data-pet-action=rename]').click();await page.locator('#pet-name').fill('兔'.repeat(13));
@@ -89,7 +112,7 @@ try {
   await page.locator('.pet-profile-card').waitFor();
   assert.ok((await page.locator('.pet-illustration').getAttribute('src')).endsWith('/hatchling.webp'));
   await page.locator('[data-pet-action=pet]').click();
-  await page.waitForFunction(()=>document.querySelector('.pet-level')?.textContent==='Lv.10');
+  await page.waitForFunction(()=>document.querySelector('#content .pet-level')?.textContent==='Lv.10');
   assert.ok((await page.locator('.pet-illustration').getAttribute('src')).endsWith('/companion.webp'));
   assert.equal(await page.locator('.pet-scene-label span').textContent(),'星星小屋');
   db.prepare('UPDATE student_pets SET level=100,total_exp=18720 WHERE id=?').run(petId);
@@ -117,5 +140,12 @@ try {
   assert.ok(await fallback.locator('.pet-illustration').isVisible());await fallback.locator('[data-pet-action=rename]').click();await fallback.locator('[data-pet-form=rename]').waitFor();
   await fallback.screenshot({path:'/tmp/student-pet-fallback.png'});
   assert.deepEqual(errors,[]);assert.deepEqual(modelRequests,[],'student pet page never loads 3D modules, GLB models or animated GIFs');
-  console.log('PASS: adoption, Unicode/name validation, rename persistence, four interactions, lost-response retry, growth ledger, all stage boundaries, home/drawer artwork consistency, live level-up, all six level scenes, 390/768/1024 layouts, reduced motion, paused state, six static stage illustrations, text-only feedback, no model or animation requests, operation without WebGL and navigation cleanup. Screenshots: /tmp/student-pet-*.png');
+  db.close();db=null;
+  server.kill('SIGTERM');if(server.exitCode===null)await new Promise(r=>server.once('exit',r));
+  server=spawn(process.execPath,['server.mjs'],{cwd:resolve(import.meta.dirname,'..'),env:{...process.env,DATA_DIR:dir,HOST:'127.0.0.1',PORT:process.env.TEST_PORT || '4199',NODE_ENV:'production',STORAGE_DRIVER:'local'},stdio:'inherit'});
+  let productionReady=false;for(let i=0;i<100;i++){try{await fetch(base+'/student');productionReady=true;break;}catch{await new Promise(r=>setTimeout(r,100));}}assert.ok(productionReady);
+  assert.equal((await api('/api/student/pet',undefined,cookie)).data.pet.previewEnabled,false,'production disables preview');
+  const productionPage=await context.newPage();await productionPage.goto(base+'/student');await productionPage.locator('[data-page=pet]').click();await productionPage.locator('.pet-profile-card').waitFor();
+  assert.equal(await productionPage.locator('#pet-preview-level').count(),0,'production never shows the test selector');
+  console.log('PASS: isolated preview before/after adoption, preview data integrity, production preview disabled, adoption, Unicode/name validation, rename persistence, four interactions, lost-response retry, growth ledger, all stage boundaries, home/drawer artwork consistency, live level-up, all six level scenes, 390/768/1024 layouts, reduced motion, paused state, six static stage illustrations, text-only feedback, no model or animation requests, operation without WebGL and navigation cleanup. Screenshots: /tmp/student-pet-*.png');
 } finally { db?.close();await browser?.close();server.kill('SIGTERM');if(server.exitCode===null)await new Promise(r=>server.once('exit',r));await rm(dir,{recursive:true,force:true}); }
