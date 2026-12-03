@@ -42,6 +42,20 @@ test('student pet growth loop supports adoption, repeatable interactions, and ta
   assert.equal(adopted.body.pet.pet.nickname, '小星');
   assert.equal(adopted.body.pet.pet.stage.name, '幼崽期');
   assert.equal(adopted.body.pet.stages.length, 5);
+  assert.equal(adopted.body.pet.pet.backgroundCode, null, 'existing default follows level');
+  for (const [code, status] of [['companion',403],['guardian-max',403],['unknown',400],[10,400]]) {
+    const denied = await request('/api/student/pet/background', {cookie:studentLogin.cookie,method:'PUT',body:JSON.stringify({backgroundCode:code})});
+    assert.equal(denied.response.status,status);
+  }
+  const missingBackground = await request('/api/student/pet/background', {cookie:studentLogin.cookie,method:'PUT',body:'{}'});
+  assert.equal(missingBackground.response.status,400);
+  const parentBackground = await request('/api/student/pet/background', {cookie:admin,method:'PUT',body:JSON.stringify({backgroundCode:'hatchling'})});
+  assert.equal(parentBackground.response.status,403);
+  const selectedBackground = await request('/api/student/pet/background', {cookie:studentLogin.cookie,method:'PUT',body:JSON.stringify({backgroundCode:'hatchling'})});
+  assert.equal(selectedBackground.response.status,200);
+  assert.equal((await request('/api/student/pet',{cookie:studentLogin.cookie})).body.pet.pet.backgroundCode,'hatchling');
+  const automaticBackground = await request('/api/student/pet/background', {cookie:studentLogin.cookie,method:'PUT',body:JSON.stringify({backgroundCode:null})});
+  assert.equal(automaticBackground.body.pet.pet.backgroundCode,null);
   const unicodeName = '🐰'.repeat(12);
   const unicodeRename = await request('/api/student/pet', { cookie: studentLogin.cookie, method: 'PATCH', body: JSON.stringify({ nickname: unicodeName }) });
   assert.equal(unicodeRename.body.pet.pet.nickname, unicodeName, 'names count Unicode characters without truncating');
@@ -92,14 +106,24 @@ test('student pet growth loop supports adoption, repeatable interactions, and ta
   assert.equal(task.response.status, 201);
   const completed = await request(`/api/student/tasks/${task.body.taskIds[0]}/submit`, { cookie: studentLogin.cookie, method: 'POST', body: '{}' });
   assert.equal(completed.response.status, 200);
+  for (let index = 0; index < 5; index += 1) {
+    const extraTask = await request('/api/parent/tasks', { cookie: admin, method: 'POST', body: JSON.stringify({ studentIds: [studentId], title: `不封顶经验任务${index}`, detail: '完成即可获得经验', categoryId: categories.body.categories[0].id, duration: 10, stars: 1, petExpWeight: 3, feedbackType: 'none', needsReview: false, startDate: date, endDate: date }) });
+    assert.equal(extraTask.response.status, 201);
+    const extraCompleted = await request(`/api/student/tasks/${extraTask.body.taskIds[0]}/submit`, { cookie: studentLogin.cookie, method: 'POST', body: '{}' });
+    assert.equal(extraCompleted.response.status, 200);
+  }
   const growth = await request('/api/student/pet/growth', { cookie: studentLogin.cookie });
-  assert.equal(growth.body.pet.pet.totalExp, 29, '重复互动经验加上任务完成经验和当天完成度里程碑经验');
+  assert.equal(growth.body.pet.pet.totalExp, 179, '普通任务经验不设单日来源或总量上限，完成度里程碑仍只结算一次');
+  assert.equal(growth.body.pet.ledger.length,10,'growth returns only the latest ten records');
+  assert.ok(growth.body.pet.ledger.every((item,index,items)=>index===0||items[index-1].id>item.id),'growth records are newest first');
   assert.ok(growth.body.pet.ledger.some(item => item.sourceType === 'task_complete'));
   const foodBefore = growth.body.pet.pet.inventory.basicFood;
+  assert.equal(foodBefore, 6, '每次普通任务完成都能获得食物，不设每日份数上限');
   const feed = await request('/api/student/pet/interactions', { cookie: studentLogin.cookie, method: 'POST', body: JSON.stringify({ type: 'feed', requestId: `feed-${suffix}` }) });
   assert.equal(feed.response.status, 200);
   assert.equal(feed.body.pet.pet.inventory.basicFood, foodBefore - 1);
-  assert.equal(feed.body.earnedExp, feed.body.pet.pet.totalExp - growth.body.pet.pet.totalExp, 'reports capped experience actually awarded');
+  assert.equal(feed.body.earnedExp, 5);
+  assert.equal(feed.body.pet.pet.totalExp, growth.body.pet.pet.totalExp + 5);
   const feedReplay = await request('/api/student/pet/interactions', { cookie: studentLogin.cookie, method: 'POST', body: JSON.stringify({ type: 'feed', requestId: `feed-${suffix}` }) });
   assert.equal(feedReplay.response.status, 200);
   assert.equal(feedReplay.body.alreadyDone, true);

@@ -1,0 +1,12 @@
+# Keep local animation experiments out of every test/production image.
+animation/
+student/pet-animation.js
+student/petting-cocos/
+tests/cocos-petting-ui-check.cjs
+output/
+.git/
+node_modules/
+data/
+.env
+.DS_Store
+.workbuddy-ai/

@@ -103,8 +103,13 @@ test('reading dashboard tracks monthly check-ins and enforces each book daily li
   assert.equal(updatedPlan.response.status, 200);
   assert.equal(updatedPlan.body.plan.targetPages, 3);
   assert.equal(updatedPlan.body.plan.needsReview, false, 'legacy clients cannot enable reading review');
+  const petSettings = await request(`/api/parent/students/${studentResult.body.student.id}/pet-settings`, { cookie: admin, method: 'PUT', body: JSON.stringify({ enabled: true, dailyMinutes: 10 }) });
+  assert.equal(petSettings.response.status, 200);
   const studentLogin = await login(`reading_student_${suffix}`, 'Student2026A', 'student');
   assert.equal(studentLogin.response.status, 200);
+  const adoptionOptions = await request('/api/student/pets/adoption', { cookie: studentLogin.cookie });
+  const adoptedPet = await request('/api/student/pets/adopt', { cookie: studentLogin.cookie, method: 'POST', body: JSON.stringify({ speciesCode: adoptionOptions.body.species[0].code, nickname: '小书虫' }) });
+  assert.equal(adoptedPet.response.status, 201);
   const month = today.slice(0, 7);
   const initial = await request(`/api/student/reading?month=${month}`, { cookie: studentLogin.cookie });
   assert.equal(initial.response.status, 200);
@@ -121,6 +126,8 @@ test('reading dashboard tracks monthly check-ins and enforces each book daily li
   assert.equal(firstCard.plan.currentPage, 2);
   assert.equal(firstCard.dailyLimit.hasPending, false);
   assert.equal(firstCard.dailyLimit.remaining, 2);
+  const readingPetGrowth = await request('/api/student/pet/growth', { cookie: studentLogin.cookie });
+  assert.equal(readingPetGrowth.body.pet.pet.totalExp, 10, '每次阅读打卡默认奖励 10 EXP');
   const nextCheckin = await request('/api/student/reading/checkins', { cookie: studentLogin.cookie, method: 'POST', body: JSON.stringify({ planId: firstPlan.body.plans[0].id, checkinDate: today, endPage: 4 }) });
   assert.equal(nextCheckin.response.status, 201);
   assert.equal(nextCheckin.body.checkin.startPage, 3);

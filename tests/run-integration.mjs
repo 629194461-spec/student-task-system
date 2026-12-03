@@ -39,6 +39,7 @@ const server = spawn(process.execPath, ['server.mjs'], {
 
 try {
   await waitForServer();
+  await run(process.execPath, ['--test', 'tests/pet-state-decay.test.mjs']);
   await run(process.execPath, ['--test', 'tests/task-workflow.test.mjs'], { env: { ...process.env, TEST_BASE_URL: base, TEST_DATA_DIR: dataDir } });
   await run(process.execPath, ['--test', 'tests/task-templates.test.mjs', 'tests/account-system.test.mjs', 'tests/storage-migration.test.mjs', 'tests/reading-checkin.test.mjs', 'tests/reading-auto-complete.test.mjs', 'tests/pet-growth.test.mjs', 'tests/assessment-workflow.test.mjs'], { env: { ...process.env, TEST_BASE_URL: base } });
 } finally {

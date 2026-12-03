@@ -25,8 +25,11 @@ npm start
 - 阅读打卡：查看书籍封面、总页数和阅读进度，按本次计划页码填写读到的位置；使用共用上传组件提交图片/视频，支持退回补充；弹窗内可选择今天或过去三天补打卡。
 - 阅读页首张卡片为打卡月历，可独立切换月份，蓝点标记有打卡的日期；右上角已读数量入口打开书籍列表，展示封面、作者、总页数和读完日期。
 - 阅读打卡统一无需审核，提交后直接更新进度、星星和萌宠经验；同一本书每天最多打卡 3 次。首次启用时会先将数据库备份至 `data/backups/`，再自动完成已有待审核打卡；重复启动不会重复发奖。已退回补充的记录仍需学生补充提交。
-- 萌宠：领取星环兔、修改名字、查看等级/成长记录及心情/饱足/整洁，支持摸摸、喂食、清洁、玩耍；食物与经验使用现有服务端规则。资料、领取和成长记录均使用右侧面板。
-- 场景按等级切换：1–9 起居角、10–29 星星小屋、30–59 阅读树屋、60–89 月光花园、90–99 星空露台、100 守护者星台。按相同等级边界切换六款静态星环兔：抱星、招手、捧书、托月、提灯、满级庆祝。透明 WebP 素材位于 `assets/pets/stages/star-ring-bunny-v1/`，萌宠页、首页和资料面板共用 `student/pet-appearance.js` 的映射，互动升级后立即更新背景和形象，学生页不加载 Three.js、GLB 或互动 GIF。摸摸、喂食、清洁、玩耍仅显示文字反馈，并更新真实状态和奖励，不播放宠物动画或音效。家长暂停萌宠后仍可查看资料，不能互动。
+- 萌宠：领取星环兔、修改名字、查看等级/成长记录及心情/饱足/整洁，支持摸摸、喂食、清洁、玩耍；食物与经验使用现有服务端规则。三项状态首次从 60 开始，此后跨天继承，按实际经过时间每满 1 小时各减 10，最低为 0；不足一小时的余量继续累计，离线期间同样计算。每日经验与食物统计单独按日记录。资料、领取和成长记录均使用右侧面板。
+- 场景按等级切换：1–9 起居角、10–29 星星小屋、30–59 阅读树屋、60–89 月光花园、90–99 星空露台、100 守护者星台。按相同等级边界切换六款静态星环兔：抱星、招手、捧书、托月、提灯、满级庆祝。透明 WebP 素材位于 `assets/pets/stages/star-ring-bunny-v1/`，萌宠页、首页和资料面板共用 `student/pet-appearance.js` 的映射，互动升级后立即更新背景和形象，学生页不加载 Three.js、GLB 或互动 GIF。摸摸、喂食、清洁、玩耍仅显示文字反馈，并更新真实状态和奖励。Cocos 动画实验已暂停，源码仅留本地；不提交、上传或发布到测试/生产，发布排除规则见 `AGENTS.md`、`.deployignore` 与 `.dockerignore`。家长暂停萌宠后仍可查看资料，不能互动。
+- 萌宠场景内仅保留名字、等级与地点小卡片；改名入口位于成长记录，六个阶段显示对应静态形象，最近记录只显示最新 10 条。
+- 「装扮」打开右侧大面板，展示原有六张场景背景；达到 Lv.1、10、30、60、90、100 后解锁对应背景。选择保存到学生账号，后续升级保留所选背景，也可恢复随等级切换。服务端校验等级，不能使用未解锁背景。
+- 任务日期卡片右上角以红点提示逾期未完成任务；跨日任务只标记已过期的截止日期，完成或进入待审核后更新提醒。切换左侧菜单保留导航节点。
 - 非生产环境的萌宠页右上角提供「测试预览」，可选择 Lv.1、10、30、60、90、100 查看对应形象和场景；选择「实际等级」恢复。未领取也可预览，预览期间禁用领取/改名/互动，不写入等级、经验或食物数据。离开萌宠页会退出预览；`NODE_ENV=production` 下不显示该入口。
 - 点击右上角头像或姓名打开设置：查看账号、修改密码、切换大字模式、退出登录。
 - 任务详情、阅读打卡和设置使用右侧面板；面板内可滚动，关闭后保留原页面。
@@ -35,7 +38,7 @@ npm start
 
 触屏端流程与布局测试使用临时数据库：`NODE_PATH=/path/to/node_modules node tests/student-touch-ui-check.mjs`（需要 Playwright 和本机 Chrome，可用 `CHROME_PATH` 指定浏览器）。
 
-萌宠专项交互与视觉检查：`NODE_PATH=/path/to/node_modules node tests/student-pet-ui-check.mjs`。同样使用临时数据库，覆盖领取、改名、四种互动、丢失响应后的重试、六个场景、触屏尺寸、暂停和静态展示。之前未采用的建模草稿为 `assets/pets/models/star-ring-bunny.glb` 与 `scripts/build-star-ring-bunny.mjs`，学生页不加载该草稿。附件模型仅保留为独立预览资料，不接入萌宠页；来源和 SHA-256 记录于 `assets/pets/models/imported-bunny/source.json`。可访问 `/student/pet-model-preview.html` 旋转、缩放查看附件模型；`tests/pet-model-ui-check.mjs` 检查来源校验和材质/多角度显示。Three.js 固定为 0.187.0，浏览器模块及许可证存于 `assets/vendor/three/`；更新版本时需同步复制 npm 包中的 `build/three.module.js`、`build/three.core.js` 和 `LICENSE`。背景素材提示词见 `student/assets/pet-scenes.prompt.md`。
+萌宠专项交互与视觉检查：`NODE_PATH=/path/to/node_modules node tests/student-pet-ui-check.mjs`。同样使用临时数据库，覆盖领取、改名、四种互动、丢失响应后的重试、六个场景、触屏尺寸、暂停和静态展示。之前未采用的建模草稿为 `assets/pets/models/star-ring-bunny.glb` 与 `scripts/build-star-ring-bunny.mjs`，学生页不加载该草稿。附件模型仅保留为独立预览资料，不接入萌宠页；来源和 SHA-256 记录于 `assets/pets/models/imported-bunny/source.json`。可访问 `/student/pet-model-preview.html` 旋转、缩放查看附件模型；`tests/pet-model-ui-check.mjs` 检查来源校验和材质/多角度显示。Three.js 固定为 0.187.0，浏览器模块及许可证存于 `assets/vendor/three/`；更新版本时需同步复制 npm 包中的 `build/three.module.js`、`build/three.core.js` 和 `LICENSE`。背景素材提示词见 `student/assets/pet-scenes.prompt.md`。 HTTP 兼容回归可使用 `TEST_HTTP_ORIGIN=1 TEST_PORT=4203 NODE_PATH=/path/to/node_modules node tests/student-pet-ui-check.mjs`，通过非安全域名验证互动编号生成、初始化失败恢复和丢失响应重试，避免仅在 localhost 下测试而遗漏 HTTP 浏览器限制。
 
 ## 隔离测试
 

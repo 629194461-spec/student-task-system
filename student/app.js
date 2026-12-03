@@ -27,6 +27,16 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;
 const shift = (date, days) => { const d = new Date(`${date}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); };
 const dateLabel = date => new Date(`${date}T12:00:00Z`).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long', timeZone: 'Asia/Shanghai' });
 const safeUrl = value => { try { const u = new URL(value, location.origin); return ['http:', 'https:'].includes(u.protocol) ? esc(u.href) : ''; } catch { return ''; } };
+function avatarMarkup() {
+  const value = state.user.avatar || '';
+  const isImage = /^(?:data:image\/(?:png|jpeg|webp);base64,|\/uploads\/|https?:\/\/)/.test(value);
+  const fallback = isImage ? Array.from(state.user.displayName || '')[0] || '☺' : value || Array.from(state.user.displayName || '')[0] || '☺';
+  return `<span class="avatar" aria-hidden="true"><span>${esc(fallback)}</span>${isImage ? `<img src="${esc(value)}" alt="" data-account-avatar>` : ''}</span>`;
+}
+// A failed image leaves the text underneath visible, including inside settings drawers.
+document.addEventListener('error', event => {
+  if (event.target instanceof HTMLImageElement && event.target.hasAttribute('data-account-avatar')) event.target.remove();
+}, true);
 const badge = status => `<span class="pill ${esc(status)}">${esc(statusNames[status] || status)}</span>`;
 const empty = (title, text = '') => `<div class="empty"><span aria-hidden="true">✧</span><h3>${title}</h3>${text ? `<p>${text}</p>` : ''}</div>`;
 const brand = '<div class="brand"><span class="login-logo" aria-hidden="true">✦</span><div>学习星球</div></div>';
@@ -84,7 +94,14 @@ setInterval(refreshHeaderDate, 60000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshHeaderDate(); });
 function shell() {
   document.body.classList.remove('login-mode');
-  app.innerHTML = `<header class="topbar">${brand}<div class="header-account">${headerDateMarkup()}<button class="profile" data-action="settings" aria-label="${esc(state.user.displayName)}，设置" aria-haspopup="dialog"><span class="avatar" aria-hidden="true">${esc(state.user.displayName?.slice(0, 1) || '☺')}</span><span>${esc(state.user.displayName)}</span></button></div></header><div class="student-layout"><nav class="nav" aria-label="主要导航">${[['home', '<i data-lucide="house"></i>', '首页'], ['tasks', '<i data-lucide="clipboard-check"></i>', '任务'], ['reading', '<i data-lucide="book-open"></i>', '阅读'], ['pet', '<i data-lucide="paw-print"></i>', '萌宠']].map(([id, icon, label]) => `<button data-page="${id}" ${id === state.page ? 'aria-current="page"' : ''}><span class="nav-icon" aria-hidden="true">${icon}</span>${label}</button>`).join('')}</nav><main id="content" tabindex="-1"></main></div>`;
+  if ($('#content') && app.querySelector('.nav')) {
+    app.querySelectorAll('.nav [data-page]').forEach(button => {
+      if (button.dataset.page === state.page) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
+    });
+    return;
+  }
+  app.innerHTML = `<header class="topbar">${brand}<div class="header-account">${headerDateMarkup()}<button class="profile" data-action="settings" aria-label="${esc(state.user.displayName)}，设置" aria-haspopup="dialog">${avatarMarkup()}<span>${esc(state.user.displayName)}</span></button></div></header><div class="student-layout"><nav class="nav" aria-label="主要导航">${[['home', '<i data-lucide="house"></i>', '首页'], ['tasks', '<i data-lucide="clipboard-check"></i>', '任务'], ['reading', '<i data-lucide="book-open"></i>', '阅读'], ['pet', '<i data-lucide="paw-print"></i>', '萌宠']].map(([id, icon, label]) => `<button data-page="${id}" ${id === state.page ? 'aria-current="page"' : ''}><span class="nav-icon" aria-hidden="true">${icon}</span>${label}</button>`).join('')}</nav><main id="content" tabindex="-1"></main></div>`;
 }
 async function page(name = state.page) {
   petPage?.dispose(); petPage = null;
@@ -245,8 +262,9 @@ async function chooseCalendarDate(date) {
   $('#task-date')?.focus({ preventScroll: true });
 }
 function tasksView(d) {
+  const overdueDates = new Set(d.incompleteTaskDates || []);
   const tasks = [...d.tasks].sort((a, b) => Number(a.status === 'completed') - Number(b.status === 'completed'));
-  return `<h1 class="sr-only">任务</h1><section class="task-schedule" aria-label="任务日期"><div class="task-date-heading"><p>${dateLabel(d.date)}</p><div class="date-control"><button class="secondary" data-action="today">今天</button>${dateButton('tasks', d.date)}</div></div><div class="week" aria-label="本周日期">${Object.keys(d.weekTasks).map(date => `<button class="day" data-date="${date}" aria-pressed="${date === d.date}"><small>${new Date(`${date}T12:00:00Z`).toLocaleDateString('zh-CN', { weekday: 'short', timeZone: 'Asia/Shanghai' })}</small><strong>${Number(date.slice(-2))}</strong><small>${d.weekTasks[date].length ? `${d.weekTasks[date].length} 项` : '—'}</small></button>`).join('')}</div></section><ul class="task-list" aria-label="任务列表">${tasks.map(t => `<li><button class="task ${t.status === 'completed' ? 'task-completed' : ''}" data-task="${t.id}"><div class="task-copy"><h3>${esc(t.title)}</h3><p class="task-description">${esc(t.detail || '暂无任务说明')}</p><div class="meta"><span class="task-category"><span class="task-category-icon" aria-hidden="true">${taskComponents.categoryIconMarkup(t.icon)}</span>${esc(t.category || '未分类')}</span><span>约 ${t.duration} 分钟</span><span class="star">✦ ${t.stars} 星</span></div></div>${taskComponents.statusBadge(t.status, statusNames[t.status])}<span class="task-chevron" aria-hidden="true">›</span></button></li>`).join('') || `<li>${empty('当天暂无任务')}</li>`}</ul>`;
+  return `<h1 class="sr-only">任务</h1><section class="task-schedule" aria-label="任务日期"><div class="task-date-heading"><p>${dateLabel(d.date)}</p><div class="date-control"><button class="secondary" data-action="today">今天</button>${dateButton('tasks', d.date)}</div></div><div class="week" aria-label="本周日期">${Object.keys(d.weekTasks).map(date => `<button class="day${overdueDates.has(date) ? ' has-overdue' : ''}" data-date="${date}" aria-pressed="${date === d.date}" aria-label="${dateLabel(date)}，${d.weekTasks[date].length} 项任务${overdueDates.has(date) ? '，有逾期未完成任务' : ''}">${overdueDates.has(date) ? '<span class="task-overdue-dot" aria-hidden="true"></span>' : ''}<small>${new Date(`${date}T12:00:00Z`).toLocaleDateString('zh-CN', { weekday: 'short', timeZone: 'Asia/Shanghai' })}</small><strong>${Number(date.slice(-2))}</strong><small>${d.weekTasks[date].length ? `${d.weekTasks[date].length} 项` : '—'}</small></button>`).join('')}</div></section><ul class="task-list" aria-label="任务列表">${tasks.map(t => `<li><button class="task ${t.status === 'completed' ? 'task-completed' : ''}" data-task="${t.id}"><div class="task-copy"><h3>${esc(t.title)}</h3><p class="task-description">${esc(t.detail || '暂无任务说明')}</p><div class="meta"><span class="task-category"><span class="task-category-icon" aria-hidden="true">${taskComponents.categoryIconMarkup(t.icon)}</span>${esc(t.category || '未分类')}</span><span>约 ${t.duration} 分钟</span><span class="star">✦ ${t.stars} 星</span></div></div>${taskComponents.statusBadge(t.status, statusNames[t.status])}<span class="task-chevron" aria-hidden="true">›</span></button></li>`).join('') || `<li>${empty('当天暂无任务')}</li>`}</ul>`;
 }
 function readingCover(book) {
   const url = book.coverUrl && safeUrl(book.coverUrl);
@@ -312,12 +330,13 @@ function completedBooksPanel() {
 
 function preference() { try { return localStorage.getItem(`student-large-text-${state.user?.id}`) === 'true'; } catch { return false; } }
 function settingsView() {
-  return `<section class="settings-content"><div class="settings-row"><div><h3>个人资料</h3><p>${esc(state.user.displayName)}</p><small>学生账号：${esc(state.user.username)}</small></div><span class="avatar" aria-hidden="true">${esc(state.user.displayName?.slice(0, 1) || '☺')}</span></div><div class="settings-row"><div><label for="large-text">大字模式</label><p class="hint">仅对当前设备生效</p></div><input id="large-text" type="checkbox" ${preference() ? 'checked' : ''}></div><div class="settings-row"><div><h3>账号安全</h3></div><button class="secondary" data-action="password">修改密码</button></div><div class="settings-row"><div><h3>完整版本</h3><p class="hint">学习评测</p></div><a href="/">打开 ↗</a></div><div class="settings-row"><div><h3>退出账号</h3><p class="hint">共用设备使用后请退出</p></div><button class="secondary" data-action="logout">退出登录</button></div></section>`;
+  return `<section class="settings-content"><div class="settings-row"><div><h3>个人资料</h3><p>${esc(state.user.displayName)}</p><small>学生账号：${esc(state.user.username)}</small></div>${avatarMarkup()}</div><div class="settings-row"><div><label for="large-text">大字模式</label><p class="hint">仅对当前设备生效</p></div><input id="large-text" type="checkbox" ${preference() ? 'checked' : ''}></div><div class="settings-row"><div><h3>账号安全</h3></div><button class="secondary" data-action="password">修改密码</button></div><div class="settings-row"><div><h3>完整版本</h3><p class="hint">学习评测</p></div><a href="/">打开 ↗</a></div><div class="settings-row"><div><h3>退出账号</h3><p class="hint">共用设备使用后请退出</p></div><button class="secondary" data-action="logout">退出登录</button></div></section>`;
 }
 function settingsPanel() { modal('设置', settingsView(), { view: 'settings' }); }
 function modal(title, html, { view = '', back = false } = {}) {
   state.drawerSerial = (state.drawerSerial || 0) + 1;
   dialog.classList.toggle('task-drawer', view.startsWith('task-'));
+  dialog.classList.toggle('pet-wardrobe-drawer', view === 'pet-wardrobe');
   state.drawerView = view;
   state.drawerBack = back;
   dialog.innerHTML = `<div class="dialog-header">${back ? '<button class="drawer-back" data-action="drawer-back" aria-label="返回设置">‹</button>' : ''}<h2 id="dialog-title" tabindex="-1">${esc(title)}</h2><button class="close" data-action="close" aria-label="关闭">×</button></div><div class="dialog-body">${html}</div>`;
@@ -337,13 +356,22 @@ dialog.addEventListener('click', event => {
   const rect = dialog.getBoundingClientRect();
   if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
 });
-function refreshTaskIcons() { window.lucide?.createIcons({ attrs: { 'aria-hidden': 'true' } }); }
+function refreshTaskIcons() {
+  window.lucide?.createIcons({ attrs: { 'aria-hidden': 'true' } });
+  // Lucide otherwise replaces existing SVG nodes on every content update.
+  document.querySelectorAll('svg[data-lucide]').forEach(icon => icon.removeAttribute('data-lucide'));
+}
 function syncTouchTask(task) {
   if (!state.dashboard) return;
   state.dashboard.tasks = state.dashboard.tasks.map(item => item.id === task.id ? task : item);
   for (const date of Object.keys(state.dashboard.weekTasks)) {
     state.dashboard.weekTasks[date] = state.dashboard.weekTasks[date].map(item => item.id === task.id ? task : item);
   }
+  // Update date reminders immediately when a task is started, submitted or completed.
+  state.dashboard.incompleteTaskDates = Object.entries(state.dashboard.weekTasks).filter(([date, tasks]) => tasks.some(item =>
+    ['not_started', 'in_progress', 'needs_more'].includes(item.status) &&
+    (item.isDateRange ? date === item.availableEndDate && date < state.dashboard.currentDate : date < state.dashboard.currentDate)
+  )).map(([date]) => date);
   if (state.page === 'tasks' && $('#content')) $('#content').innerHTML = tasksView(state.dashboard);
 }
 async function taskDetail(id) {

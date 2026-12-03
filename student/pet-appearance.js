@@ -14,3 +14,9 @@ export function sceneIndex(level) {
 export function rabbitArtwork(level = 1) {
   return `/assets/pets/stages/star-ring-bunny-v1/${SCENES[sceneIndex(level)].artwork}.webp`;
 }
+
+// A saved background remains selected as the rabbit grows. Null follows its level.
+export function petBackgroundIndex(pet) {
+  const selected = SCENES.findIndex(scene => scene.artwork === pet?.backgroundCode && scene.min <= (pet?.level || 1));
+  return selected >= 0 ? selected : sceneIndex(pet?.level);
+}

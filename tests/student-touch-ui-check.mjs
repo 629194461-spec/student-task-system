@@ -24,7 +24,7 @@ try {
   assert.ok(ready, 'isolated server started');
   const captcha = (await request('/api/auth/captcha')).data;
   const admin = (await request('/api/auth/login', { username: 'admin', password: 'admin@2026', role: 'parent', captchaId: captcha.id, captcha: answer(captcha.svg) })).cookie;
-  const student = (await request('/api/parent/students', { displayName: '小禾', username: 'touch_student', password: 'Student2026A', grade: '三年级', parentIds: [] }, admin)).data.student;
+  const student = (await request('/api/parent/students', { displayName: '小禾', username: 'touch_student', password: 'Student2026A', avatar: 'data:image/png;base64,' + feedbackImage.buffer.toString('base64'), grade: '三年级', parentIds: [] }, admin)).data.student;
   const today = (await request('/api/parent/dashboard', undefined, admin)).data.period.today;
   const categoryId = (await request('/api/parent/categories', undefined, admin)).data.categories[0].id;
   await request('/api/parent/tasks', { studentIds: [student.id], title: '读一首春天的诗', detail: '大声朗读两遍，找一找你最喜欢的句子。', categoryId, duration: 15, stars: 3, feedbackType: 'photo', needsReview: true, startDate: today, endDate: today, resources: [{ name: '朗读参考.png', data: 'data:image/png;base64,' + feedbackImage.buffer.toString('base64') }, { name: '任务说明.txt', data: 'data:text/plain;base64,5rWL6K+V' }] }, admin);
@@ -83,6 +83,7 @@ try {
   if (await page.locator('#detail[open]').count()) await page.locator('[data-action=close]').click();
   assert.equal(await page.locator('.home-card').count(), 4);
   assert.equal(await page.locator('.nav [aria-current=page]').getAttribute('data-page'), 'home');
+  await page.evaluate(()=>{window.retainedNav=document.querySelector('.nav');window.retainedNavButton=document.querySelector('[data-page=tasks]');window.retainedNavIcon=document.querySelector('.nav svg');});
   await page.getByText('萌宠暂未开启', { exact: true }).waitFor();
   const enablePet = await fetch(`${base}/api/parent/students/${student.id}/pet-settings`, { method: 'PUT', headers: { 'content-type': 'application/json', cookie: admin }, body: JSON.stringify({ enabled: true, dailyMinutes: 10 }) });
   assert.ok(enablePet.ok);
@@ -90,6 +91,22 @@ try {
   const adoption = await page.request.post(base + '/api/student/pets/adopt', { data: { speciesCode: 'star_ring_bunny', nickname: '小星' } });
   assert.ok(adoption.ok());
   await page.locator('[data-page=home]').click(); await page.locator('.home-pet-portrait img').waitFor();
+  await page.waitForFunction(() => { const img = document.querySelector('.profile .avatar img'); return img?.complete && img.naturalWidth > 0; });
+  for (const [width, height] of [[1024, 650], [1180, 700], [768, 900]]) {
+    await page.setViewportSize({ width, height });
+    assert.ok(await page.locator('.topbar').evaluate(el => el.getBoundingClientRect().height <= 76), 'compact top navigation');
+    assert.ok(await page.locator('.home-grid').evaluate(el => el.getBoundingClientRect().bottom <= innerHeight), `all home cards visible at ${width}x${height}`);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'home has no horizontal overflow');
+    await page.screenshot({ path: `/tmp/student-home-compact-${width}.png`, fullPage: true });
+  }
+  await page.locator('[data-action=settings]').click(); await expectDrawer();
+  assert.ok(await page.locator('#detail .dialog-header').evaluate(el => el.getBoundingClientRect().height <= 66), 'compact drawer heading');
+  await page.waitForFunction(() => { const img = document.querySelector('.settings-row .avatar img'); return img?.complete && img.naturalWidth > 0; });
+  await page.screenshot({ path: '/tmp/student-settings-compact.png', fullPage: true });
+  await page.locator('.profile .avatar img').evaluate(img => img.dispatchEvent(new Event('error')));
+  assert.equal(await page.locator('.profile .avatar').innerText(), '小', 'failed avatar falls back to name');
+  await page.locator('[data-action=close]').click();
+  await page.setViewportSize({ width: 1024, height: 900 });
   await page.locator('[data-home-target=reading]').click(); await page.locator('.reading-heading').waitFor();
   assert.equal(await page.locator('[data-home-target=achievements], [data-page=achievements]').count(), 0);
   assert.equal(await page.locator('.home-heading,.home-reward-total').count(), 0);
@@ -342,6 +359,46 @@ try {
     await page.screenshot({ path: `/tmp/student-touch-completed-books-${width}.png`, fullPage: true });
     await page.locator('[data-action=close]').click();
   }
+  assert.ok(await page.evaluate(()=>window.retainedNav===document.querySelector('.nav')&&window.retainedNavButton===document.querySelector('[data-page=tasks]')&&window.retainedNavIcon===document.querySelector('.nav svg')),'navigation and icons survive menu, date and task updates');
+  // A previous complete week avoids assumptions about today's weekday or month boundary.
+  const weekday = (new Date(`${today}T12:00:00Z`).getUTCDay() + 6) % 7;
+  const monday = shiftDate(today, -weekday - 7), deadline = shiftDate(monday, 3);
+  for (const item of [
+    {title:'逾期单日任务',startDate:monday,endDate:monday},
+    {title:'逾期跨日任务',scheduleType:'range',startDate:shiftDate(monday,1),endDate:deadline},
+    {title:'尚未到期跨日任务',scheduleType:'range',startDate:shiftDate(monday,1),endDate:shiftDate(today,1)},
+    {title:'过去已完成任务',startDate:shiftDate(monday,4),endDate:shiftDate(monday,4)},
+    {title:'过去待审核任务',startDate:shiftDate(monday,5),endDate:shiftDate(monday,5),needsReview:true}
+  ]) await request('/api/parent/tasks',{studentIds:[student.id],categoryId,duration:5,stars:1,feedbackType:'none',needsReview:false,...item},admin);
+  const overdueWeek = await (await page.request.get(base+`/api/student/dashboard?date=${monday}`)).json();
+  for (const title of ['过去已完成任务','过去待审核任务']) {
+    const task = Object.values(overdueWeek.weekTasks).flat().find(task=>task.title===title);
+    const submitted = await page.request.post(base+`/api/student/tasks/${task.id}/submit`,{data:{feedbackNote:'已完成'}});
+    assert.ok(submitted.ok());
+  }
+  await page.locator('[data-page=tasks]').click();
+  await page.locator('#task-date').click(); await expectCalendar();
+  while ((await page.locator('.calendar-day').first().getAttribute('data-calendar-date')).slice(0,7) > monday.slice(0,7))
+    await page.getByRole('button',{name:'上个月',exact:true}).click();
+  await page.locator(`[data-calendar-date="${monday}"]`).click();
+  await page.locator(`.day[data-date="${monday}"][aria-pressed=true]`).waitFor();
+  assert.deepEqual(await page.locator('.day.has-overdue').evaluateAll(els=>els.map(el=>el.dataset.date)),[monday,deadline],'only unfinished elapsed single dates and range deadlines are marked');
+  assert.match(await page.locator(`.day[data-date="${monday}"]`).getAttribute('aria-label'),/逾期未完成/);
+  for(const width of [1024,768,390]) {
+    await page.setViewportSize({width,height:900});
+    assert.ok(await page.locator(`.day[data-date="${monday}"] .task-overdue-dot`).isVisible(),'selected date keeps its red marker');
+    assert.ok(await page.locator('.task-overdue-dot').evaluateAll(dots=>dots.every(dot=>{const d=dot.getBoundingClientRect(),p=dot.parentElement.getBoundingClientRect();return d.left>=p.left&&d.right<=p.right&&d.top>=p.top&&d.bottom<=p.bottom})),`markers fit date cards at ${width}px`);
+    await page.screenshot({path:`/tmp/student-task-overdue-${width}.png`,fullPage:true});
+  }
+  await page.locator('.task').filter({hasText:'逾期单日任务'}).click();
+  await page.locator('[data-start-task]').click();
+  await page.locator('#task-feedback-note').fill('补交完成');
+  await page.locator('[data-submit-task]').click();
+  await page.waitForFunction(date=>!document.querySelector(`.day[data-date="${date}"] .task-overdue-dot`),monday);
+  assert.equal(await page.locator(`.day[data-date="${deadline}"] .task-overdue-dot`).count(),1,'other unfinished deadlines remain marked');
+  await page.locator('[data-action=today]').click();
+  await page.locator(`.day[data-date="${today}"][aria-pressed=true]`).waitFor();
+  assert.equal(await page.locator(`.day[data-date="${today}"] .task-overdue-dot`).count(),0,'today is not overdue');
   await page.locator('[data-action=settings]').click(); await page.locator('[data-action=logout]').click(); await page.locator('[data-action=confirm-logout]').click(); await page.locator('#login-form').waitFor();
   assert.deepEqual(errors, []);
   console.log('PASS: home statistics, range-task deduplication, pet states, card navigation, student login, shared full-web task views/styles, start/draft/upload/submit/resubmit and read-only task states, photo reading submission and parent visibility, achievement display, password update, right-side drawers and settings return navigation, large text, 390/768/1024px layouts, logout. Screenshots: /tmp/student-touch-*.png');

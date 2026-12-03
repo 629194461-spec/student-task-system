@@ -1,0 +1,12 @@
+./.git
+./node_modules
+./data
+./.env
+*.tgz
+.DS_Store
+./.workbuddy-ai
+./animation
+./student/pet-animation.js
+./student/petting-cocos
+./tests/cocos-petting-ui-check.cjs
+./output

@@ -6,6 +6,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt, s
 import { connect as tlsConnect } from 'node:tls';
 import { deleteStoredUrl, localUploadPath, signStoredUrl, storageDriver, storeDataUrl, validateStorageConfiguration } from './storage.mjs';
 import { completeLegacyReading } from './reading-auto-complete.mjs';
+import { SCENES as PET_BACKGROUNDS } from './student/pet-appearance.js';
 
 const root = resolve('.');
 const dataDir = resolve(process.env.DATA_DIR || join(root, 'data'));
@@ -622,6 +623,7 @@ function migrate() {
   try { db.exec("ALTER TABLE pet_daily_states ADD COLUMN last_decay_at TEXT NOT NULL DEFAULT ''"); } catch (error) {
     if (!/duplicate column name/i.test(error.message)) throw error;
   }
+  if (!db.prepare('PRAGMA table_info(student_pets)').all().some(column => column.name === 'background_code')) db.exec('ALTER TABLE student_pets ADD COLUMN background_code TEXT');
   const petInteractionSchema = String(db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'pet_interactions'").get()?.sql || '');
   if (/UNIQUE\s*\(\s*student_pet_id\s*,\s*business_date\s*,\s*type\s*\)/i.test(petInteractionSchema)) {
     db.exec(`
@@ -847,9 +849,7 @@ function taskJson(task, includeFeedback = false, includeResource = false) {
   return result;
 }
 const PET_RULE_VERSION = 'pet-exp-v1';
-const PET_DAILY_EXP_LIMIT = 80;
-const PET_DAILY_FOOD_LIMIT = 5;
-const PET_INTERACTION_EXP = { pet: 1, feed: 2, clean: 1, play: 1 };
+const PET_INTERACTION_EXP = { pet: 1, feed: 5, clean: 1, play: 1 };
 const AVAILABLE_PET_SPECIES = new Set(['star_ring_bunny']);
 const PET_STAGES = [
   { code: 'hatchling', name: '幼崽期', minLevel: 1, maxLevel: 9, requirement: 'LV1-LV9', description: '熟悉陪伴日常，使用基础形象、表情和动作。' },
@@ -886,17 +886,28 @@ function settlePetStateDecay(petId, date, timestamp = now()) {
     return { ...daily, last_decay_at: timestamp };
   }
   if (currentMs <= lastMs) return daily;
-  const intervals = Math.floor((currentMs - lastMs) / (2 * 60 * 60 * 1000));
+  const intervals = Math.floor((currentMs - lastMs) / (60 * 60 * 1000));
   if (!intervals) return daily;
-  const settledAt = new Date(lastMs + intervals * 2 * 60 * 60 * 1000).toISOString();
+  const settledAt = new Date(lastMs + intervals * 60 * 60 * 1000).toISOString();
   const decrease = intervals * 10;
   db.prepare('UPDATE pet_daily_states SET mood = MAX(0, mood - ?), satiety = MAX(0, satiety - ?), cleanliness = MAX(0, cleanliness - ?), last_decay_at = ? WHERE student_pet_id = ? AND business_date = ?').run(decrease, decrease, decrease, settledAt, petId, date);
   return db.prepare('SELECT * FROM pet_daily_states WHERE student_pet_id = ? AND business_date = ?').get(petId, date);
 }
 function ensurePetDailyState(petId, date) {
   const timestamp = now();
-  db.prepare('INSERT OR IGNORE INTO pet_daily_states (student_pet_id,business_date,last_decay_at) VALUES (?,?,?)').run(petId, date, timestamp);
-  return settlePetStateDecay(petId, date, timestamp);
+  const existing = db.prepare('SELECT * FROM pet_daily_states WHERE student_pet_id = ? AND business_date = ?').get(petId, date);
+  if (!existing) {
+    // Carry vitals and the unconsumed fraction of an hour across midnight and offline days.
+    // Daily reward/activity counters still start at zero for the new business date.
+    const previous = db.prepare('SELECT * FROM pet_daily_states WHERE student_pet_id = ? AND business_date < ? ORDER BY business_date DESC LIMIT 1').get(petId, date);
+    db.prepare(`INSERT OR IGNORE INTO pet_daily_states
+      (student_pet_id,business_date,mood,satiety,cleanliness,last_decay_at)
+      VALUES (?,?,?,?,?,?)`).run(petId, date, previous?.mood ?? 60, previous?.satiety ?? 60,
+        previous?.cleanliness ?? 60, previous?.last_decay_at || timestamp);
+  }
+  // Backdated task/reading rewards must not age historical snapshots a second time.
+  return date === businessDate() ? settlePetStateDecay(petId, date, timestamp)
+    : db.prepare('SELECT * FROM pet_daily_states WHERE student_pet_id = ? AND business_date = ?').get(petId, date);
 }
 function activePetForStudent(studentId) { return db.prepare(`SELECT student_pets.*, pet_species.code AS species_code, pet_species.name AS species_name, pet_species.personality, pet_species.personality_line, pet_species.asset_url
   FROM student_pets JOIN pet_species ON pet_species.id = student_pets.species_id
@@ -906,9 +917,9 @@ function petOverview(studentId, includeLedger = false) {
   const pet = activePetForStudent(studentId);
   const date = businessDate();
   const daily = pet ? ensurePetDailyState(pet.id, date) : null;
-  const ledger = includeLedger && pet ? db.prepare('SELECT id, business_date, source_type, source_id, requested_delta, delta, balance_after, reason, rule_snapshot, created_at FROM pet_exp_ledger WHERE student_pet_id = ? ORDER BY id DESC LIMIT 50').all(pet.id) : [];
+  const ledger = includeLedger && pet ? db.prepare('SELECT id, business_date, source_type, source_id, requested_delta, delta, balance_after, reason, rule_snapshot, created_at FROM pet_exp_ledger WHERE student_pet_id = ? ORDER BY id DESC LIMIT 10').all(pet.id) : [];
   const level = pet ? Number(pet.level) : 1;
-  return { previewEnabled: !isProduction, enabled: Boolean(settings.enabled), enabledAt: settings.enabled_at || null, settings: { dailyMinutes: Number(settings.daily_minutes || 10), soundEnabled: Boolean(settings.sound_enabled), reducedMotion: Boolean(settings.reduced_motion) }, stages: PET_STAGES.map(petStageJson), pet: pet ? { id: pet.id, nickname: pet.nickname, level, totalExp: Number(pet.total_exp), stage: petStageJson(petStageForLevel(level)), species: petSpeciesJson({ code: pet.species_code, name: pet.species_name, personality: pet.personality, personality_line: pet.personality_line, asset_url: pet.asset_url, sort_order: 0 }), daily: { mood: Number(daily.mood), satiety: Number(daily.satiety), cleanliness: Number(daily.cleanliness), earnedExp: Number(daily.earned_exp), foodEarned: Number(daily.food_earned), activeSeconds: Number(daily.active_seconds) }, inventory: { basicFood: Number(db.prepare("SELECT quantity FROM pet_inventory WHERE student_pet_id = ? AND item_code = 'basic_food'").get(pet.id)?.quantity || 0) } } : null, ledger: ledger.map(item => ({ id: item.id, businessDate: item.business_date, sourceType: item.source_type, sourceId: item.source_id, requestedDelta: Number(item.requested_delta), delta: Number(item.delta), balanceAfter: Number(item.balance_after), reason: item.reason, ruleSnapshot: item.rule_snapshot, createdAt: item.created_at })) };
+  return { previewEnabled: !isProduction, enabled: Boolean(settings.enabled), enabledAt: settings.enabled_at || null, settings: { dailyMinutes: Number(settings.daily_minutes || 10), soundEnabled: Boolean(settings.sound_enabled), reducedMotion: Boolean(settings.reduced_motion) }, stages: PET_STAGES.map(petStageJson), pet: pet ? { id: pet.id, nickname: pet.nickname, backgroundCode: pet.background_code ?? null, level, totalExp: Number(pet.total_exp), stage: petStageJson(petStageForLevel(level)), species: petSpeciesJson({ code: pet.species_code, name: pet.species_name, personality: pet.personality, personality_line: pet.personality_line, asset_url: pet.asset_url, sort_order: 0 }), daily: { mood: Number(daily.mood), satiety: Number(daily.satiety), cleanliness: Number(daily.cleanliness), earnedExp: Number(daily.earned_exp), foodEarned: Number(daily.food_earned), activeSeconds: Number(daily.active_seconds) }, inventory: { basicFood: Number(db.prepare("SELECT quantity FROM pet_inventory WHERE student_pet_id = ? AND item_code = 'basic_food'").get(pet.id)?.quantity || 0) } } : null, ledger: ledger.map(item => ({ id: item.id, businessDate: item.business_date, sourceType: item.source_type, sourceId: item.source_id, requestedDelta: Number(item.requested_delta), delta: Number(item.delta), balanceAfter: Number(item.balance_after), reason: item.reason, ruleSnapshot: item.rule_snapshot, createdAt: item.created_at })) };
 }
 function unlockPetLevels(petId, level, timestamp) {
   const insert = db.prepare('INSERT OR IGNORE INTO pet_unlocks (student_pet_id,content_type,content_code,condition_snapshot,unlocked_at) VALUES (?,?,?,?,?)');
@@ -923,15 +934,16 @@ function settlePetEvent(event) {
   if (existing) return { delta: Number(existing.delta), inserted: false, skipped: false };
   const date = event.businessDate || businessDate();
   ensurePetDailyState(pet.id, date);
-  const sourceCap = sourceType === 'task_complete' ? 50 : sourceType === 'reading_complete' ? 5 : sourceType === 'daily_completion' ? 15 : PET_DAILY_EXP_LIMIT;
+  // Task, reading and interaction rewards all accumulate without a daily cap.
+  // The daily-completion milestone remains capped at its three fixed rewards.
+  const sourceCap = sourceType === 'daily_completion' ? 15 : Number.POSITIVE_INFINITY;
   const sourceUsed = Number(db.prepare('SELECT COALESCE(SUM(delta),0) AS total FROM pet_exp_ledger WHERE student_pet_id = ? AND business_date = ? AND source_type = ?').get(pet.id, date, sourceType)?.total || 0);
-  const studentDayUsed = Number(db.prepare(`SELECT COALESCE(SUM(pet_exp_ledger.delta),0) AS total FROM pet_exp_ledger JOIN student_pets ON student_pets.id = pet_exp_ledger.student_pet_id WHERE student_pets.student_id = ? AND pet_exp_ledger.business_date = ?`).get(event.studentId, date)?.total || 0);
   const requested = Math.max(0, Number(event.requestedDelta) || 0);
-  const delta = Math.max(0, Math.min(requested, Math.max(0, sourceCap - sourceUsed), Math.max(0, PET_DAILY_EXP_LIMIT - studentDayUsed)));
+  const delta = Math.max(0, Math.min(requested, Math.max(0, sourceCap - sourceUsed)));
   const timestamp = event.occurredAt || now();
   const balanceAfter = Number(pet.total_exp || 0) + delta;
-  const snapshot = JSON.stringify({ theoretical: requested, sourceCap, sourceUsed, studentDayUsed, final: delta, ruleVersion: PET_RULE_VERSION });
-  db.prepare('INSERT INTO pet_exp_ledger (student_pet_id,business_date,source_type,source_id,rule_version,requested_delta,delta,balance_after,reason,rule_snapshot,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(pet.id, date, sourceType, event.sourceId, PET_RULE_VERSION, requested, delta, balanceAfter, delta < requested ? '已达到当日成长能量上限' : (event.reason || ''), snapshot, timestamp);
+  const snapshot = JSON.stringify({ theoretical: requested, sourceCap: Number.isFinite(sourceCap) ? sourceCap : null, sourceUsed, dailyExpCap: null, final: delta, ruleVersion: PET_RULE_VERSION });
+  db.prepare('INSERT INTO pet_exp_ledger (student_pet_id,business_date,source_type,source_id,rule_version,requested_delta,delta,balance_after,reason,rule_snapshot,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(pet.id, date, sourceType, event.sourceId, PET_RULE_VERSION, requested, delta, balanceAfter, event.reason || '', snapshot, timestamp);
   const level = petLevelForExp(balanceAfter);
   db.prepare('UPDATE student_pets SET total_exp = ?, level = ? WHERE id = ?').run(balanceAfter, level, pet.id);
   db.prepare('UPDATE pet_daily_states SET earned_exp = earned_exp + ? WHERE student_pet_id = ? AND business_date = ?').run(delta, pet.id, date);
@@ -939,8 +951,7 @@ function settlePetEvent(event) {
   return { delta, inserted: true, skipped: false };
 }
 function grantPetFood(petId, date, timestamp) {
-  const daily = ensurePetDailyState(petId, date);
-  if (Number(daily.food_earned || 0) >= PET_DAILY_FOOD_LIMIT) return false;
+  ensurePetDailyState(petId, date);
   db.prepare('UPDATE pet_daily_states SET food_earned = food_earned + 1 WHERE student_pet_id = ? AND business_date = ?').run(petId, date);
   db.prepare("INSERT INTO pet_inventory (student_pet_id,item_code,quantity,updated_at) VALUES (?, 'basic_food', 1, ?) ON CONFLICT(student_pet_id,item_code) DO UPDATE SET quantity = quantity + 1, updated_at = excluded.updated_at").run(petId, timestamp);
   return true;
@@ -1318,6 +1329,12 @@ function serveStatic(req, res, pathname) {
   }
   const requested = pathname === '/' ? '/index.html' : ['/student', '/student/'].includes(pathname) ? '/student/index.html' : pathname;
   const file = normalize(join(root, requested));
+  // Local animation drafts are suspended and must not be served in any environment.
+  if (file === join(root, 'student/pet-animation.js') ||
+      file.startsWith(join(root, 'student/petting-cocos') + '/') ||
+      file.startsWith(join(root, 'animation') + '/')) {
+    res.writeHead(404); res.end('Not found'); return;
+  }
   if (!file.startsWith(root) || !existsSync(file)) { res.writeHead(404); res.end('Not found'); return; }
   serveLocalFile(req, res, file, mimeTypes[extname(file)] || 'application/octet-stream', requested.includes('/assets/') ? 'public, max-age=86400' : 'no-cache');
 }
@@ -1454,6 +1471,18 @@ const server = createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/auth/me') { const user = requireUser(req, res); if (user) json(res, 200, { user: publicUser(user) }); return; }
     if (req.method === 'GET' && url.pathname === '/api/student/pet') {
       const user = requireUser(req, res); if (!user || user.role !== 'student') return;
+      json(res, 200, { pet: petOverview(user.id, false) }); return;
+    }
+    if (req.method === 'PUT' && url.pathname === '/api/student/pet/background') {
+      const user = requireUser(req, res); if (!user) return;
+      if (user.role !== 'student') { bad(res, 403, '仅学生可选择萌宠背景'); return; }
+      const pet = activePetForStudent(user.id);
+      if (!pet) { bad(res, 404, '请先领取萌宠'); return; }
+      const body = await readBody(req);
+      const scene = PET_BACKGROUNDS.find(item => item.artwork === body.backgroundCode);
+      if (body.backgroundCode !== null && !scene) { bad(res, 400, '请选择有效背景'); return; }
+      if (scene && Number(pet.level) < scene.min) { bad(res, 403, `达到 Lv.${scene.min} 后可使用该背景`); return; }
+      db.prepare('UPDATE student_pets SET background_code = ? WHERE id = ? AND student_id = ?').run(body.backgroundCode, pet.id, user.id);
       json(res, 200, { pet: petOverview(user.id, false) }); return;
     }
     if (req.method === 'PATCH' && url.pathname === '/api/student/pet') {
@@ -2266,7 +2295,7 @@ const server = createServer(async (req, res) => {
         { db.prepare('UPDATE reading_plans SET current_page = MAX(current_page, ?), status = CASE WHEN MAX(current_page, ?) >= ? THEN \'awaiting_confirmation\' ELSE status END, updated_at=? WHERE id=?').run(endPage, endPage, plan.total_pages, submittedAt, planId); if (plan.stars > 0) db.prepare('INSERT INTO rewards (student_id, task_id, reading_checkin_id, stars, message, created_at) VALUES (?, NULL, ?, ?, ?, ?)').run(user.id, id, plan.stars, `阅读打卡：${plan.book_title}`, submittedAt); }
         db.exec('COMMIT');
       } catch (error) { db.exec('ROLLBACK'); if (feedback.uploadedUrl) await deleteStoredUrl(feedback.uploadedUrl, { dataDir }).catch(() => {}); throw error; }
-      publishPetEvent({ eventType: 'READING_COMPLETED', sourceType: 'reading_complete', sourceId: String(id), studentId: user.id, petId, businessDate: checkinDate, requestedDelta: 5, occurredAt: submittedAt, reason: `完成阅读打卡：${plan.book_title}` });
+      publishPetEvent({ eventType: 'READING_COMPLETED', sourceType: 'reading_complete', sourceId: String(id), studentId: user.id, petId, businessDate: checkinDate, requestedDelta: 10, occurredAt: submittedAt, reason: `完成阅读打卡：${plan.book_title}` });
       const checkin = db.prepare(`${readingCheckinSelectSql} WHERE reading_checkins.id = ?`).get(id); json(res, 201, { checkin: readingCheckinJson(checkin, true) }); return;
     }
     if (req.method === 'GET' && url.pathname === '/api/parent/reading/checkins') {
@@ -2294,7 +2323,7 @@ const server = createServer(async (req, res) => {
         else { db.prepare("UPDATE reading_checkins SET status='completed', end_page=?, pages_read=?, parent_message=?, reviewed_by=?, reviewed_at=?, original_end_page=COALESCE(original_end_page, end_page), adjusted_end_page=?, adjustment_reason=?, awarded_stars=?, updated_at=? WHERE id=?").run(adjustedEndPage, adjustedEndPage - checkin.start_page + 1, message, user.id, reviewedAt, adjustedEndPage, reason, awardedStars, reviewedAt, id); db.prepare("UPDATE reading_plans SET current_page=MAX(current_page, ?), status=CASE WHEN MAX(current_page, ?) >= ? THEN 'awaiting_confirmation' ELSE status END, updated_at=? WHERE id=?").run(adjustedEndPage, adjustedEndPage, checkin.total_pages, reviewedAt, checkin.plan_id); if (awardedStars > 0) db.prepare('INSERT INTO rewards (student_id, task_id, reading_checkin_id, stars, message, created_at) VALUES (?, NULL, ?, ?, ?, ?)').run(checkin.student_id, id, awardedStars, message || `阅读打卡：${checkin.book_title}`, reviewedAt); }
         db.exec('COMMIT');
       } catch (error) { db.exec('ROLLBACK'); throw error; }
-      if (action === 'approve') publishPetEvent({ eventType: 'READING_COMPLETED', sourceType: 'reading_complete', sourceId: String(id), studentId: checkin.student_id, petId: checkin.submitted_active_pet_id, businessDate: checkin.pet_business_date || checkin.checkin_date, requestedDelta: 5, occurredAt: reviewedAt, reason: `审核通过阅读打卡：${checkin.book_title}` });
+      if (action === 'approve') publishPetEvent({ eventType: 'READING_COMPLETED', sourceType: 'reading_complete', sourceId: String(id), studentId: checkin.student_id, petId: checkin.submitted_active_pet_id, businessDate: checkin.pet_business_date || checkin.checkin_date, requestedDelta: 10, occurredAt: reviewedAt, reason: `审核通过阅读打卡：${checkin.book_title}` });
       const updated = db.prepare(`${readingCheckinSelectSql} WHERE reading_checkins.id = ?`).get(id); json(res, 200, { checkin: readingCheckinJson(updated, true) }); return;
     }
     if (req.method === 'GET' && url.pathname === '/api/parent/reviews') {

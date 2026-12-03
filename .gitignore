@@ -5,3 +5,13 @@ node_modules/
 .DS_Store
 *.zip
 .codebuddy/
+# Pet animation experiments: local archive only, not approved for test/production.
+/animation/
+/student/pet-animation.js
+/student/petting-cocos/
+/tests/cocos-petting-ui-check.cjs
+/output/
+
+# Local tooling memory and deployment archives.
+/.workbuddy-ai/
+*.tgz
